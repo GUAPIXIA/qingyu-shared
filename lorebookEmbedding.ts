@@ -49,33 +49,55 @@ export function diffLoreEntryEmbeddingIds(prev: LoreEntry[], next: LoreEntry[]):
   return [...changed]
 }
 
+/** 切片结果元信息（改动 A）：truncated 表示超出 maxChunks 保护线、中段内容未被覆盖。 */
+export interface EmbeddingDocumentSplit {
+  chunks: string[]
+  truncated: boolean
+}
+
 /**
  * 长条目按字符边界切片并保留少量重叠，避免只索引正文开头。
- * maxChunks 是存储/耗时保护线；最后一片始终覆盖文档尾部。
+ * maxChunks 是存储/耗时保护线（v2 起 16 → 32）；最后一片始终覆盖文档尾部。
+ * 带元信息版本：达到保护线导致中段丢失/被尾片顶掉时 truncated=true，调用方必须记录，不静默。
  */
-export function splitEmbeddingDocument(
+export function splitEmbeddingDocumentWithMeta(
   text: string,
   maxChars: number,
-  maxChunks = 16,
+  maxChunks = 32,
   overlapRatio = 0.15,
-): string[] {
+): EmbeddingDocumentSplit {
   const clean = text.trim()
-  if (!clean) return []
+  if (!clean) return { chunks: [], truncated: false }
   const size = Math.max(64, Math.floor(maxChars))
-  if (clean.length <= size) return [clean]
+  if (clean.length <= size) return { chunks: [clean], truncated: false }
   const overlap = Math.min(size - 1, Math.max(0, Math.floor(size * overlapRatio)))
   const step = Math.max(1, size - overlap)
   const chunks: string[] = []
-  for (let start = 0; start < clean.length && chunks.length < maxChunks; start += step) {
+  let truncated = false
+  for (let start = 0; start < clean.length; start += step) {
+    if (chunks.length >= maxChunks) { truncated = true; break }
     chunks.push(clean.slice(start, start + size))
     if (start + size >= clean.length) break
   }
   const tail = clean.slice(-size)
   if (chunks[chunks.length - 1] !== tail) {
-    if (chunks.length >= maxChunks) chunks[chunks.length - 1] = tail
+    if (chunks.length >= maxChunks) { chunks[chunks.length - 1] = tail; truncated = true }
     else chunks.push(tail)
   }
-  return chunks
+  return { chunks, truncated }
+}
+
+/**
+ * 长条目切片（兼容入口，仅返回切片文本）。
+ * 默认保护线 v2 起为 32；需要 truncated 标记时用 splitEmbeddingDocumentWithMeta。
+ */
+export function splitEmbeddingDocument(
+  text: string,
+  maxChars: number,
+  maxChunks = 32,
+  overlapRatio = 0.15,
+): string[] {
+  return splitEmbeddingDocumentWithMeta(text, maxChars, maxChunks, overlapRatio).chunks
 }
 
 /** 多片向量取质心后重新归一化，维持现有“一条目一向量”索引格式。 */

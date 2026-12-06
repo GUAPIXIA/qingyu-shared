@@ -59,12 +59,36 @@ export function topKSimilar<T = string>(
   k: number,
   minScore = 0,
 ): SimilarityHit<T>[] {
-  if (items.length === 0 || query.length === 0) return []
+  if (k <= 0 || items.length === 0 || query.length === 0) return []
   const q = l2Normalize(query)
   const scores: SimilarityHit<T>[] = []
   for (const item of items) {
     if (item.vector.length !== q.length) continue
     const score = dotProduct(q, l2Normalize(item.vector))
+    if (score >= minScore) scores.push({ id: item.id, score })
+  }
+  scores.sort((a, b) => b.score - a.score)
+  return scores.slice(0, k)
+}
+
+/**
+ * 已归一化向量的 topK 快速路径（语义检索质量优化方案 P5）：
+ * 索引侧保证存储前 L2 归一化（vectorStore.save/patch），查询侧只需归一化一次，
+ * 检索时直接点积，避免每次查询对全部条目向量重复归一化。
+ * 边界语义与 topKSimilar 完全一致：维度不匹配跳过、minScore 过滤、同分保持输入顺序。
+ * **调用方必须保证 query 与 items 均已归一化**，否则分数不是余弦相似度。
+ */
+export function topKSimilarNormalized<T = string>(
+  query: number[],
+  items: VectorItem<T>[],
+  k: number,
+  minScore = 0,
+): SimilarityHit<T>[] {
+  if (k <= 0 || items.length === 0 || query.length === 0) return []
+  const scores: SimilarityHit<T>[] = []
+  for (const item of items) {
+    if (item.vector.length !== query.length) continue
+    const score = dotProduct(query, item.vector)
     if (score >= minScore) scores.push({ id: item.id, score })
   }
   scores.sort((a, b) => b.score - a.score)

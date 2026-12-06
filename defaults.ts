@@ -63,10 +63,12 @@ export function getDefaultSettings(): Settings {
     useCoverAsBackground: false,
     translationTargetLang: '中文',
     coverProxyUrl: '',
+    chatProxyUrl: '',
+    chatProxyFallbackDirect: true,
     fontFamily: 'system',
     customFontId: null,
     semanticTrigger: {
-      enabled: false,
+      enabled: true,
       provider: 'ollama',
       baseUrl: 'http://localhost:11434',
       model: 'nomic-embed-text',
@@ -78,7 +80,7 @@ export function getDefaultSettings(): Settings {
     localModels: {
       retrievalMode: 'auto',
       autoIndex: true,
-      updatePolicy: 'notify',
+      updatePolicy: 'auto',
       idleOnly: true,
       batchSize: 8,
     },

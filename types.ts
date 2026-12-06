@@ -789,6 +789,9 @@ export type ProviderType =
   | 'groq'         // Groq 极速推理（OpenAI 兼容）
   | 'siliconflow'  // 硅基流动（OpenAI 兼容）
 
+/** 连接级代理模式：inherit = 跟随全局对话 API 代理；direct = 强制直连；custom = 使用连接自定义代理 */
+export type ProxyMode = 'inherit' | 'direct' | 'custom'
+
 /** 连接配置 Profile */
 export interface ConnectionProfile {
   id: string
@@ -799,6 +802,10 @@ export interface ConnectionProfile {
   apiKey: string
   maxContext: number
   useInstructTemplate?: boolean
+  /** 连接级代理模式（缺省为 inherit，跟随全局对话 API 代理） */
+  proxyMode?: ProxyMode
+  /** 连接级独立代理地址（仅 proxyMode === 'custom' 时生效） */
+  proxyUrl?: string
   /**
    * W10：端点级能力覆盖。只有 enabled=true 时数值才参与规划；旧 maxContext
    * 字段继续保留用于跨端 round-trip，但不会再凭一个历史默认值放大内置能力。
@@ -816,6 +823,8 @@ export interface APIConfig {
   apiKey: string
   baseUrl: string
   model: string
+  /** 可选显式代理地址：非空字符串使用该代理，'' 强制直连，省略时由主进程按全局对话 API 代理配置解析 */
+  proxyUrl?: string
 }
 
 /** 应用设置 */
@@ -905,6 +914,10 @@ export interface Settings {
   translationTargetLang?: string
   /** 封面下载代理地址（如 http://127.0.0.1:7890），为空则不使用代理 */
   coverProxyUrl?: string
+  /** 对话 API 全局代理地址（支持 http://、https://、socks5://，如 http://127.0.0.1:7890），为空则直连 */
+  chatProxyUrl?: string
+  /** 对话 API 代理端口连接失败（请求尚未发往上游）时自动回退直连，默认开启 */
+  chatProxyFallbackDirect?: boolean
   /** 对话字体族：'system' 使用系统默认，其余为字体族名或自定义字体名 */
   fontFamily?: string
   /** 自定义字体 ID（对应 font:list 返回的 id），null 表示使用内置字体 */
@@ -913,6 +926,8 @@ export interface Settings {
   semanticTrigger?: SemanticTriggerConfig
   /** 本地向量模型与后台索引策略。 */
   localModels?: LocalModelPreferences
+  /** 零配置收敛 A4：v5→v6 迁移置位的一次性提示标记；设置页首进消费后清除。 */
+  semanticConvergenceNoticePending?: boolean
   /** 用户人设注入配置：与系统提示词的合并规则 */
   personaInjection?: PersonaInjectionConfig
   /** 上下文溢出压缩配置：历史被裁剪时异步压缩早期内容 */
@@ -962,9 +977,9 @@ export interface SemanticTriggerConfig {
   apiKey: string
   /** 复用已有连接档案的 id（可选，复用其 baseUrl/apiKey/provider） */
   profileId?: string | null
-  /** 自动使用模型校准值；manual 使用 threshold。旧配置缺省按 auto 处理。 */
+  /** @deprecated 兼容字段：阈值固定按模型评测值自动校准，执行端不再读取。 */
   thresholdMode?: 'auto' | 'manual'
-  /** 手动余弦相似度阈值（0-1），仅 thresholdMode=manual 时生效。 */
+  /** @deprecated 兼容字段：手动阈值不再生效，执行端统一用自动校准值。 */
   threshold: number
   /** 每次最多注入的语义命中条目数。默认 3 */
   maxResults: number
@@ -1088,7 +1103,9 @@ export interface ComfyWorkflowBindings {
 export interface LocalModelPreferences {
   retrievalMode: 'auto' | 'local' | 'remote' | 'lexical'
   autoIndex: boolean
+  /** @deprecated 兼容字段：模型更新固定 'auto'，执行端不再读取。 */
   updatePolicy: 'notify' | 'download' | 'auto'
+  /** @deprecated 兼容字段：索引重建固定空闲执行，执行端不再读取。 */
   idleOnly: boolean
   batchSize: number
 }
@@ -1187,6 +1204,8 @@ export interface ChatParams {
   apiKey: string
   baseUrl: string
   model: string
+  /** 可选显式代理地址：非空字符串使用该代理，'' 强制直连，undefined 时由主进程按当前连接与全局设置解析 */
+  proxyUrl?: string
   temperature: number
   topP: number
   maxTokens: number

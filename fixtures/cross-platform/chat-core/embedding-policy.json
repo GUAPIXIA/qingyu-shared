@@ -2,14 +2,17 @@
   "version": 1,
   "constants": {
     "defaultSimilarityThreshold": 0.3,
-    "remoteIndexChunkChars": 4000
+    "remoteIndexChunkChars": 4000,
+    "vectorIndexVersion": 2
   },
   "localProfiles": {
     "bge-small-zh-v1.5@1.0.0": {
-      "similarityThreshold": 0.3
+      "similarityThreshold": 0.3,
+      "factSimilarityThreshold": 0.5
     },
     "multilingual-e5-small@1.0.0": {
-      "similarityThreshold": 0.8
+      "similarityThreshold": 0.8,
+      "factSimilarityThreshold": 0.9
     }
   },
   "factHitCases": [
@@ -230,7 +233,8 @@
     {
       "index": {
         "model": "text-embedding-3-small",
-        "provider": "openai"
+        "provider": "openai",
+        "version": 2
       },
       "config": {
         "provider": "openai",
@@ -241,7 +245,8 @@
     {
       "index": {
         "model": "a",
-        "provider": "openai"
+        "provider": "openai",
+        "version": 2
       },
       "config": {
         "provider": "openai",
@@ -252,7 +257,8 @@
     {
       "index": {
         "model": " a ",
-        "provider": "openai"
+        "provider": "openai",
+        "version": 2
       },
       "config": {
         "provider": "openai",
@@ -263,7 +269,8 @@
     {
       "index": {
         "model": "a",
-        "provider": "openai"
+        "provider": "openai",
+        "version": 2
       },
       "config": {
         "provider": "ollama",
@@ -273,7 +280,8 @@
     },
     {
       "index": {
-        "model": "a"
+        "model": "a",
+        "version": 2
       },
       "config": {
         "provider": "ollama",
@@ -286,7 +294,8 @@
         "model": "bge-small-zh-v1.5@1.0.0",
         "provider": "local",
         "modelId": "bge-small-zh-v1.5",
-        "modelVersion": "1.0.0"
+        "modelVersion": "1.0.0",
+        "version": 2
       },
       "config": {
         "provider": "local",
@@ -299,7 +308,8 @@
         "model": "bge-small-zh-v1.5@1.0.0",
         "provider": "local",
         "modelId": "bge-small-zh-v1.5",
-        "modelVersion": "0.9.0"
+        "modelVersion": "0.9.0",
+        "version": 2
       },
       "config": {
         "provider": "local",
@@ -312,7 +322,45 @@
         "model": "bge-small-zh-v1.5@1.0.0",
         "provider": "local",
         "modelId": "other",
-        "modelVersion": "1.0.0"
+        "modelVersion": "1.0.0",
+        "version": 2
+      },
+      "config": {
+        "provider": "local",
+        "model": "bge-small-zh-v1.5@1.0.0"
+      },
+      "compatible": false
+    },
+    {
+      "index": {
+        "model": "text-embedding-3-small",
+        "provider": "openai",
+        "version": 1
+      },
+      "config": {
+        "provider": "openai",
+        "model": "text-embedding-3-small"
+      },
+      "compatible": false
+    },
+    {
+      "index": {
+        "model": "text-embedding-3-small",
+        "provider": "openai"
+      },
+      "config": {
+        "provider": "openai",
+        "model": "text-embedding-3-small"
+      },
+      "compatible": false
+    },
+    {
+      "index": {
+        "model": "bge-small-zh-v1.5@1.0.0",
+        "provider": "local",
+        "modelId": "bge-small-zh-v1.5",
+        "modelVersion": "1.0.0",
+        "version": 1
       },
       "config": {
         "provider": "local",
@@ -328,6 +376,7 @@
         "model": "text-embedding-3-small"
       },
       "requested": null,
+      "domain": null,
       "threshold": 0.3
     },
     {
@@ -336,6 +385,7 @@
         "model": "text-embedding-3-small"
       },
       "requested": 0.75,
+      "domain": null,
       "threshold": 0.75
     },
     {
@@ -344,6 +394,7 @@
         "model": "text-embedding-3-small"
       },
       "requested": 0,
+      "domain": null,
       "threshold": 0
     },
     {
@@ -352,6 +403,7 @@
         "model": "bge-small-zh-v1.5@1.0.0"
       },
       "requested": null,
+      "domain": null,
       "threshold": 0.3
     },
     {
@@ -360,6 +412,7 @@
         "model": "multilingual-e5-small@1.0.0"
       },
       "requested": null,
+      "domain": null,
       "threshold": 0.8
     },
     {
@@ -368,6 +421,7 @@
         "model": "unknown@1.0.0"
       },
       "requested": null,
+      "domain": null,
       "threshold": 0.3
     },
     {
@@ -376,7 +430,53 @@
         "model": "bge-small-zh-v1.5@1.0.0"
       },
       "requested": 0.1,
+      "domain": null,
       "threshold": 0.1
+    },
+    {
+      "config": {
+        "provider": "local",
+        "model": "bge-small-zh-v1.5@1.0.0"
+      },
+      "requested": null,
+      "domain": "facts",
+      "threshold": 0.5
+    },
+    {
+      "config": {
+        "provider": "local",
+        "model": "multilingual-e5-small@1.0.0"
+      },
+      "requested": null,
+      "domain": "facts",
+      "threshold": 0.9
+    },
+    {
+      "config": {
+        "provider": "local",
+        "model": "unknown@1.0.0"
+      },
+      "requested": null,
+      "domain": "facts",
+      "threshold": 0.3
+    },
+    {
+      "config": {
+        "provider": "local",
+        "model": "multilingual-e5-small@1.0.0"
+      },
+      "requested": 0.2,
+      "domain": "facts",
+      "threshold": 0.2
+    },
+    {
+      "config": {
+        "provider": "openai",
+        "model": "text-embedding-3-small"
+      },
+      "requested": null,
+      "domain": "facts",
+      "threshold": 0.3
     }
   ],
   "configuredCases": [

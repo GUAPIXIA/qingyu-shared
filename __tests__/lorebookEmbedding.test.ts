@@ -6,6 +6,7 @@ import {
   loreEntryEmbeddingFingerprint,
   mergeEmbeddingChunkVectors,
   splitEmbeddingDocument,
+  splitEmbeddingDocumentWithMeta,
 } from '../lorebookEmbedding'
 
 function entry(overrides: Partial<LoreEntry> = {}): LoreEntry {
@@ -49,5 +50,35 @@ describe('世界书向量文档', () => {
     const merged = mergeEmbeddingChunkVectors([[1, 0], [0, 1]])
     expect(merged[0]).toBeCloseTo(Math.SQRT1_2)
     expect(merged[1]).toBeCloseTo(Math.SQRT1_2)
+  })
+})
+
+describe('splitEmbeddingDocumentWithMeta（改动 A：truncated 不静默）', () => {
+  it('未达保护线：truncated=false，切片与兼容入口一致', () => {
+    const text = `${'A'.repeat(500)}TAIL`
+    const meta = splitEmbeddingDocumentWithMeta(text, 100, 8)
+    expect(meta.truncated).toBe(false)
+    expect(meta.chunks).toEqual(splitEmbeddingDocument(text, 100, 8))
+    expect(meta.chunks.at(-1)).toContain('TAIL')
+  })
+
+  it('达到保护线且中段被尾片顶掉：truncated=true', () => {
+    const text = 'B'.repeat(2000)
+    const meta = splitEmbeddingDocumentWithMeta(text, 100, 3)
+    expect(meta.truncated).toBe(true)
+    expect(meta.chunks).toHaveLength(3)
+    expect(meta.chunks.at(-1)).toBe(text.slice(-100))
+  })
+
+  it('默认保护线提升到 32', () => {
+    const text = 'C'.repeat(4000)
+    const meta = splitEmbeddingDocumentWithMeta(text, 100)
+    expect(meta.chunks.length).toBeLessThanOrEqual(32)
+    expect(meta.truncated).toBe(true)
+  })
+
+  it('短文本单片：truncated=false', () => {
+    expect(splitEmbeddingDocumentWithMeta('短文本', 100)).toEqual({ chunks: ['短文本'], truncated: false })
+    expect(splitEmbeddingDocumentWithMeta('   ', 100)).toEqual({ chunks: [], truncated: false })
   })
 })

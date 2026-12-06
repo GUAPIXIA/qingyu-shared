@@ -524,5 +524,288 @@
         }
       ]
     }
+  ],
+  "topKNormalizedCases": [
+    {
+      "query": [],
+      "items": [],
+      "k": 3,
+      "minScore": null,
+      "hits": []
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [],
+      "k": 3,
+      "minScore": null,
+      "hits": []
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [
+        {
+          "id": "a",
+          "vector": [
+            1,
+            0
+          ]
+        }
+      ],
+      "k": 0,
+      "minScore": null,
+      "hits": []
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [
+        {
+          "id": "match",
+          "vector": [
+            1,
+            0
+          ]
+        },
+        {
+          "id": "wrong-dim",
+          "vector": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "shorter",
+          "vector": [
+            1
+          ]
+        }
+      ],
+      "k": 5,
+      "minScore": null,
+      "hits": [
+        {
+          "id": "match",
+          "score": 1
+        }
+      ]
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [
+        {
+          "id": "orthogonal",
+          "vector": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "same",
+          "vector": [
+            1,
+            0
+          ]
+        },
+        {
+          "id": "opposite",
+          "vector": [
+            -1,
+            0
+          ]
+        },
+        {
+          "id": "diagonal",
+          "vector": [
+            0.7071067811865475,
+            0.7071067811865475
+          ]
+        }
+      ],
+      "k": 5,
+      "minScore": null,
+      "hits": [
+        {
+          "id": "same",
+          "score": 1
+        },
+        {
+          "id": "diagonal",
+          "score": 0.7071067811865475
+        },
+        {
+          "id": "orthogonal",
+          "score": 0
+        }
+      ]
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [
+        {
+          "id": "orthogonal",
+          "vector": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "same",
+          "vector": [
+            1,
+            0
+          ]
+        },
+        {
+          "id": "opposite",
+          "vector": [
+            -1,
+            0
+          ]
+        }
+      ],
+      "k": 5,
+      "minScore": 0.5,
+      "hits": [
+        {
+          "id": "same",
+          "score": 1
+        }
+      ]
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [
+        {
+          "id": "first",
+          "vector": [
+            1,
+            0
+          ]
+        },
+        {
+          "id": "second",
+          "vector": [
+            1,
+            0
+          ]
+        },
+        {
+          "id": "third",
+          "vector": [
+            1,
+            0
+          ]
+        }
+      ],
+      "k": 5,
+      "minScore": null,
+      "hits": [
+        {
+          "id": "first",
+          "score": 1
+        },
+        {
+          "id": "second",
+          "score": 1
+        },
+        {
+          "id": "third",
+          "score": 1
+        }
+      ]
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [
+        {
+          "id": "exact",
+          "vector": [
+            1,
+            0
+          ]
+        },
+        {
+          "id": "diagonal",
+          "vector": [
+            0.7071067811865475,
+            0.7071067811865475
+          ]
+        },
+        {
+          "id": "orthogonal",
+          "vector": [
+            0,
+            1
+          ]
+        }
+      ],
+      "k": 2,
+      "minScore": null,
+      "hits": [
+        {
+          "id": "exact",
+          "score": 1
+        },
+        {
+          "id": "diagonal",
+          "score": 0.7071067811865475
+        }
+      ]
+    },
+    {
+      "query": [
+        1,
+        0
+      ],
+      "items": [
+        {
+          "id": "zero",
+          "vector": [
+            0,
+            0
+          ]
+        },
+        {
+          "id": "unit",
+          "vector": [
+            1,
+            0
+          ]
+        }
+      ],
+      "k": 5,
+      "minScore": null,
+      "hits": [
+        {
+          "id": "unit",
+          "score": 1
+        },
+        {
+          "id": "zero",
+          "score": 0
+        }
+      ]
+    }
   ]
 }

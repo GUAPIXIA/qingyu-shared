@@ -1,6 +1,6 @@
 /**
  * RFC 8785 兼容 canonical JSON（阶段 1 契约）。
- * 与 shared/syncBaseline 同步语义；跨语言 golden 以 fixtures/canonical 为准。
+ * 跨语言 golden 以 fixtures/canonical 为准。
  */
 import { createHash } from 'node:crypto'
 

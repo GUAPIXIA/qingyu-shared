@@ -14,6 +14,16 @@ export const DEFAULT_SIMILARITY_THRESHOLD = 0.3
 /** 远端嵌入服务的索引切片字符数 */
 export const REMOTE_INDEX_CHUNK_CHARS = 4000
 
+/**
+ * 向量索引格式版本（语义检索质量优化方案·改动 A）：
+ * v1 = 一条目一向量（多片质心合并）；v2 = 一条目多 chunk 向量（检索取 max 聚合）。
+ * v1 索引一律判不兼容——质心向量与 chunk 向量不可混用，必须重建。
+ */
+export const VECTOR_INDEX_VERSION = 2
+
+/** 检索域：世界书条目（文档）与记忆事实（短句）的相似度分布不同，阈值分开校准。 */
+export type SemanticRetrievalDomain = 'lore' | 'facts'
+
 /** 本地模型 id 形态：`name@1.2.3`（可带预发布后缀） */
 const LOCAL_MODEL_ID = /^[a-z0-9][a-z0-9._-]{1,63}@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
@@ -80,11 +90,13 @@ export function vectorSpaceFromConfig(config: EmbeddingPolicyConfig): EmbeddingV
   return { provider: config.provider, model: config.model }
 }
 
-/** 索引是否仍可用于当前配置（模型名必比；双方都有 provider 时也比；local 还比 modelId/version）。 */
+/** 索引是否仍可用于当前配置（格式版本必比；模型名必比；双方都有 provider 时也比；local 还比 modelId/version）。 */
 export function isVectorIndexCompatible(
-  index: { model: string; provider?: string; modelId?: string; modelVersion?: string },
+  index: { model: string; provider?: string; modelId?: string; modelVersion?: string; version?: number },
   config: Pick<EmbeddingPolicyConfig, 'model'> & Partial<Pick<EmbeddingPolicyConfig, 'provider'>>,
 ): boolean {
+  // v1（质心）索引与 v2（chunk）索引不可混用；缺失 version 的历史文件按 v1 处理。
+  if ((index.version ?? 1) !== VECTOR_INDEX_VERSION) return false
   if (index.model.trim() !== config.model.trim()) return false
   if (index.provider && config.provider && index.provider !== config.provider) return false
   if (config.provider === 'local') {
@@ -96,18 +108,23 @@ export function isVectorIndexCompatible(
 
 /**
  * 语义检索阈值：显式请求优先；本地模型按已评测的校准值，未知模型用保守通用值。
+ * 分域校准（改动 C）：facts 域优先取 factSimilarityThreshold，未校准则回退世界书阈值。
  *
- * @param localProfiles 本地模型的评测表（`model → similarityThreshold`）。
+ * @param localProfiles 本地模型的评测表（`model → { similarityThreshold, factSimilarityThreshold? }`）。
  *   由调用方注入而不是在此处 import：该表位于 Electron 侧目录，注入后本模块保持纯函数、可跨端复用。
+ * @param domain 检索域（默认 lore）；事实短句与世界书文档的相似度分布不同，阈值分开校准。
  */
 export function resolveSemanticThreshold(
   config: EmbeddingPolicyConfig,
   requested?: number,
-  localProfiles: Readonly<Record<string, { similarityThreshold: number }>> = {},
+  localProfiles: Readonly<Record<string, { similarityThreshold: number; factSimilarityThreshold?: number }>> = {},
+  domain: SemanticRetrievalDomain = 'lore',
 ): number {
   if (typeof requested === 'number' && Number.isFinite(requested)) return requested
   if (config.provider === 'local') {
-    return localProfiles[config.model]?.similarityThreshold ?? DEFAULT_SIMILARITY_THRESHOLD
+    const profile = localProfiles[config.model]
+    if (domain === 'facts') return profile?.factSimilarityThreshold ?? profile?.similarityThreshold ?? DEFAULT_SIMILARITY_THRESHOLD
+    return profile?.similarityThreshold ?? DEFAULT_SIMILARITY_THRESHOLD
   }
   return DEFAULT_SIMILARITY_THRESHOLD
 }

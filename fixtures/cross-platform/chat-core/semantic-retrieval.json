@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "lbId": "lb1",
+      "entryIds": [
+        "multi"
+      ],
+      "vectors": {
+        "multi": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      },
+      "queries": [
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "k": 8,
+      "minScore": 0,
+      "items": [
+        {
+          "id": "lb1:multi#0",
+          "vector": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "lb1:multi#1",
+          "vector": [
+            0,
+            0,
+            1
+          ]
+        }
+      ],
+      "ranked": [
+        {
+          "lbId": "lb1",
+          "entryId": "multi",
+          "score": 1,
+          "bestChunkIndex": 1,
+          "chunkCount": 2
+        }
+      ]
+    },
+    {
+      "lbId": "lb1",
+      "entryIds": [
+        "multi"
+      ],
+      "vectors": {
+        "multi": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0
+          ]
+        ]
+      },
+      "queries": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ],
+      "k": 8,
+      "minScore": 0,
+      "items": [
+        {
+          "id": "lb1:multi#0",
+          "vector": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "id": "lb1:multi#1",
+          "vector": [
+            0,
+            1,
+            0
+          ]
+        }
+      ],
+      "ranked": [
+        {
+          "lbId": "lb1",
+          "entryId": "multi",
+          "score": 1,
+          "bestChunkIndex": 0,
+          "chunkCount": 2
+        }
+      ]
+    },
+    {
+      "lbId": "lb2",
+      "entryIds": [
+        "a",
+        "b",
+        "empty"
+      ],
+      "vectors": {
+        "a": [
+          [
+            1,
+            0
+          ],
+          [
+            0.9,
+            0.1
+          ]
+        ],
+        "b": [
+          [
+            0,
+            1
+          ]
+        ],
+        "empty": []
+      },
+      "queries": [
+        [
+          1,
+          0
+        ]
+      ],
+      "k": 8,
+      "minScore": 0.5,
+      "items": [
+        {
+          "id": "lb2:a#0",
+          "vector": [
+            1,
+            0
+          ]
+        },
+        {
+          "id": "lb2:a#1",
+          "vector": [
+            0.9,
+            0.1
+          ]
+        },
+        {
+          "id": "lb2:b#0",
+          "vector": [
+            0,
+            1
+          ]
+        }
+      ],
+      "ranked": [
+        {
+          "lbId": "lb2",
+          "entryId": "a",
+          "score": 1,
+          "bestChunkIndex": 0,
+          "chunkCount": 2
+        }
+      ]
+    }
+  ],
+  "idCases": [
+    {
+      "lbId": "lb1",
+      "entryId": "e1",
+      "chunkIndex": 2,
+      "itemId": "lb1:e1#2",
+      "key": "lb1:e1"
+    }
+  ]
+}

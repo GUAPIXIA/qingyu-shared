@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveChatProfile, snapshotChatConfiguration } from '../chatConnection'
+import { resolveChatProfile, resolveProfileProxyUrl, snapshotChatConfiguration } from '../chatConnection'
 import { getDefaultSettings } from '../defaults'
 import type { ConnectionProfile } from '../types'
 
@@ -40,5 +40,35 @@ describe('聊天有效连接解析', () => {
     expect(running.settings.activeProfileId).toBe('p1')
     const next = snapshotChatConfiguration(settings)
     expect(next.profile).toMatchObject({ provider: 'claude', model: 'new-model', baseUrl: 'http://localhost:1234' })
+  })
+
+  it('按连接代理模式解析 proxyUrl（inherit / direct / custom）', () => {
+    const baseSettings = {
+      ...getDefaultSettings(),
+      activeProfileId: 'p1',
+      chatProxyUrl: 'http://127.0.0.1:7890',
+    }
+
+    // 默认 inherit 跟随全局对话代理
+    expect(resolveChatProfile({ ...baseSettings, connectionProfiles: [profile] })?.proxyUrl).toBe('http://127.0.0.1:7890')
+
+    // direct 强制直连（返回 ''，忽略全局代理）
+    expect(
+      resolveChatProfile({
+        ...baseSettings,
+        connectionProfiles: [{ ...profile, proxyMode: 'direct', proxyUrl: 'http://ignored:1234' }],
+      })?.proxyUrl,
+    ).toBe('')
+
+    // custom 使用连接独立代理
+    expect(
+      resolveChatProfile({
+        ...baseSettings,
+        connectionProfiles: [{ ...profile, proxyMode: 'custom', proxyUrl: ' socks5://127.0.0.1:1080 ' }],
+      })?.proxyUrl,
+    ).toBe('socks5://127.0.0.1:1080')
+
+    // 未传入全局 chatProxyUrl 且为 inherit 时返回 undefined（交由主进程读盘解析）
+    expect(resolveProfileProxyUrl(profile)).toBeUndefined()
   })
 })

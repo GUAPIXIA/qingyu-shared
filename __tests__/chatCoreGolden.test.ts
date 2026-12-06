@@ -162,23 +162,33 @@ import {
 } from '../chat-core/lorebook'
 import { LOREBOOK_SCORE_WEIGHTS, LOREBOOK_RECENCY_WINDOW } from '../chat-core/chatConstants'
 import type { LoreEntry } from '../types'
-import { cosineSimilarity, l2Normalize, dotProduct, topKSimilar } from '../chat-core/vector'
+import { cosineSimilarity, l2Normalize, dotProduct, topKSimilar, topKSimilarNormalized } from '../chat-core/vector'
+import {
+  expandEntryChunks,
+  aggregateEntryScores,
+  rankEntryAggregates,
+  chunkItemId,
+  entryKey,
+} from '../chat-core/semanticRetrieval'
 import { LOCAL_MODEL_RETRIEVAL_PROFILES } from '../../electron/services/localModels/catalog'
 import {
   DEFAULT_SIMILARITY_THRESHOLD,
   REMOTE_INDEX_CHUNK_CHARS,
+  VECTOR_INDEX_VERSION,
   mapFactSearchHits,
   isSemanticEligible,
   vectorSpaceFromConfig,
   isVectorIndexCompatible,
   resolveSemanticThreshold,
   isEmbeddingConfigured,
+  type SemanticRetrievalDomain,
 } from '../chat-core/embeddingPolicy'
 import {
   isLoreEntrySemanticEligible,
   buildLoreEntryEmbeddingDocument,
   diffLoreEntryEmbeddingIds,
   splitEmbeddingDocument,
+  splitEmbeddingDocumentWithMeta,
   mergeEmbeddingChunkVectors,
 } from '../lorebookEmbedding'
 import { LOREBOOK_PRIORITY_BUDGET } from '../chat-core/chatConstants'
@@ -4069,33 +4079,41 @@ const EMBEDDING_INDEX_COMPAT_CASES: Array<{
     provider?: string
     modelId?: string
     modelVersion?: string
+    version?: number
   }
   config: EmbeddingConfigFixture
 }> = [
-  { index: { model: 'text-embedding-3-small', provider: 'openai' }, config: { provider: 'openai', model: 'text-embedding-3-small' } },
+  { index: { model: 'text-embedding-3-small', provider: 'openai', version: 2 }, config: { provider: 'openai', model: 'text-embedding-3-small' } },
   // 模型名不同 → 不兼容（含空白差异的 trim 语义）
-  { index: { model: 'a', provider: 'openai' }, config: { provider: 'openai', model: 'b' } },
-  { index: { model: ' a ', provider: 'openai' }, config: { provider: 'openai', model: 'a' } },
+  { index: { model: 'a', provider: 'openai', version: 2 }, config: { provider: 'openai', model: 'b' } },
+  { index: { model: ' a ', provider: 'openai', version: 2 }, config: { provider: 'openai', model: 'a' } },
   // provider 不同 → 不兼容
-  { index: { model: 'a', provider: 'openai' }, config: { provider: 'ollama', model: 'a' } },
+  { index: { model: 'a', provider: 'openai', version: 2 }, config: { provider: 'ollama', model: 'a' } },
   // 索引没有 provider 记录（旧数据）→ 不比较 provider
-  { index: { model: 'a' }, config: { provider: 'ollama', model: 'a' } },
+  { index: { model: 'a', version: 2 }, config: { provider: 'ollama', model: 'a' } },
   // local：必须同时匹配 modelId 与 modelVersion
   {
-    index: { model: 'bge-small-zh-v1.5@1.0.0', provider: 'local', modelId: 'bge-small-zh-v1.5', modelVersion: '1.0.0' },
+    index: { model: 'bge-small-zh-v1.5@1.0.0', provider: 'local', modelId: 'bge-small-zh-v1.5', modelVersion: '1.0.0', version: 2 },
     config: { provider: 'local', model: 'bge-small-zh-v1.5@1.0.0' },
   },
   {
-    index: { model: 'bge-small-zh-v1.5@1.0.0', provider: 'local', modelId: 'bge-small-zh-v1.5', modelVersion: '0.9.0' },
+    index: { model: 'bge-small-zh-v1.5@1.0.0', provider: 'local', modelId: 'bge-small-zh-v1.5', modelVersion: '0.9.0', version: 2 },
     config: { provider: 'local', model: 'bge-small-zh-v1.5@1.0.0' },
   },
   {
-    index: { model: 'bge-small-zh-v1.5@1.0.0', provider: 'local', modelId: 'other', modelVersion: '1.0.0' },
+    index: { model: 'bge-small-zh-v1.5@1.0.0', provider: 'local', modelId: 'other', modelVersion: '1.0.0', version: 2 },
+    config: { provider: 'local', model: 'bge-small-zh-v1.5@1.0.0' },
+  },
+  // v2 格式版本判定：v1（质心）与缺失版本的历史索引一律不兼容，需重建
+  { index: { model: 'text-embedding-3-small', provider: 'openai', version: 1 }, config: { provider: 'openai', model: 'text-embedding-3-small' } },
+  { index: { model: 'text-embedding-3-small', provider: 'openai' }, config: { provider: 'openai', model: 'text-embedding-3-small' } },
+  {
+    index: { model: 'bge-small-zh-v1.5@1.0.0', provider: 'local', modelId: 'bge-small-zh-v1.5', modelVersion: '1.0.0', version: 1 },
     config: { provider: 'local', model: 'bge-small-zh-v1.5@1.0.0' },
   },
 ]
 
-const EMBEDDING_THRESHOLD_CASES: Array<{ config: EmbeddingConfigFixture; requested?: number }> = [
+const EMBEDDING_THRESHOLD_CASES: Array<{ config: EmbeddingConfigFixture; requested?: number; domain?: SemanticRetrievalDomain }> = [
   { config: { provider: 'openai', model: 'text-embedding-3-small' } },
   // 显式阈值优先
   { config: { provider: 'openai', model: 'text-embedding-3-small' }, requested: 0.75 },
@@ -4105,6 +4123,50 @@ const EMBEDDING_THRESHOLD_CASES: Array<{ config: EmbeddingConfigFixture; request
   { config: { provider: 'local', model: 'multilingual-e5-small@1.0.0' } },
   { config: { provider: 'local', model: 'unknown@1.0.0' } },
   { config: { provider: 'local', model: 'bge-small-zh-v1.5@1.0.0' }, requested: 0.1 },
+  // 分域校准（改动 C）：facts 域取 factSimilarityThreshold；显式阈值仍优先；未知模型回退通用值
+  { config: { provider: 'local', model: 'bge-small-zh-v1.5@1.0.0' }, domain: 'facts' },
+  { config: { provider: 'local', model: 'multilingual-e5-small@1.0.0' }, domain: 'facts' },
+  { config: { provider: 'local', model: 'unknown@1.0.0' }, domain: 'facts' },
+  { config: { provider: 'local', model: 'multilingual-e5-small@1.0.0' }, requested: 0.2, domain: 'facts' },
+  { config: { provider: 'openai', model: 'text-embedding-3-small' }, domain: 'facts' },
+]
+
+/** chunk 展开 + 条目 max 聚合（改动 A/B）golden 用例。 */
+const SEMANTIC_RETRIEVAL_CASES: Array<{
+  lbId: string
+  entryIds: string[]
+  vectors: Record<string, number[][]>
+  queries: number[][]
+  k: number
+  minScore: number
+}> = [
+  {
+    // 单条目两主题 chunk：查询命中第二主题 → 条目分取 max（bestChunkIndex=1）
+    lbId: 'lb1',
+    entryIds: ['multi'],
+    vectors: { multi: [[1, 0, 0], [0, 0, 1]] },
+    queries: [[0, 0, 1]],
+    k: 8,
+    minScore: 0,
+  },
+  {
+    // 双查询融合：q1 命中 chunk0，q2 命中 chunk1 → 条目分取两者 max
+    lbId: 'lb1',
+    entryIds: ['multi'],
+    vectors: { multi: [[1, 0, 0], [0, 1, 0]] },
+    queries: [[1, 0, 0], [0, 1, 0]],
+    k: 8,
+    minScore: 0,
+  },
+  {
+    // 多条目 + 阈值过滤 + 空向量条目跳过
+    lbId: 'lb2',
+    entryIds: ['a', 'b', 'empty'],
+    vectors: { a: [[1, 0], [0.9, 0.1]], b: [[0, 1]], empty: [] },
+    queries: [[1, 0]],
+    k: 8,
+    minScore: 0.5,
+  },
 ]
 
 const EMBEDDING_CONFIGURED_CASES: EmbeddingConfigFixture[] = [
@@ -5739,6 +5801,18 @@ describe('chat-core 跨语言 golden fixture', () => {
         minScore: c.minScore ?? null,
         hits: topKSimilar(c.query, c.items, c.k, c.minScore ?? 0),
       })),
+      // 已归一化快速路径（P5）：输入先归一化，期望与 topKSimilar 完全一致
+      topKNormalizedCases: VECTOR_TOPK_CASES.map((c) => {
+        const query = l2Normalize(c.query)
+        const items = c.items.map((it) => ({ id: it.id, vector: l2Normalize(it.vector) }))
+        return {
+          query,
+          items,
+          k: c.k,
+          minScore: c.minScore ?? null,
+          hits: topKSimilarNormalized(query, items, c.k, c.minScore ?? 0),
+        }
+      }),
     })
   })
 
@@ -5759,6 +5833,14 @@ describe('chat-core 跨语言 golden fixture', () => {
         maxChunks: c.maxChunks ?? null,
         overlapRatio: c.overlapRatio ?? null,
         chunks: splitEmbeddingDocument(c.text, c.maxChars, c.maxChunks ?? 16, c.overlapRatio ?? 0.15),
+      })),
+      // 带元信息切片（改动 A）：默认保护线 32，truncated 标记中段是否丢失
+      splitMetaCases: LORE_EMBEDDING_SPLIT_CASES.map((c) => ({
+        text: c.text,
+        maxChars: c.maxChars,
+        maxChunks: c.maxChunks ?? null,
+        overlapRatio: c.overlapRatio ?? null,
+        ...splitEmbeddingDocumentWithMeta(c.text, c.maxChars, c.maxChunks ?? 32, c.overlapRatio ?? 0.15),
       })),
       mergeCases: LORE_EMBEDDING_MERGE_CASES.map((vectors) => ({
         vectors,
@@ -5781,6 +5863,7 @@ describe('chat-core 跨语言 golden fixture', () => {
       constants: {
         defaultSimilarityThreshold: DEFAULT_SIMILARITY_THRESHOLD,
         remoteIndexChunkChars: REMOTE_INDEX_CHUNK_CHARS,
+        vectorIndexVersion: VECTOR_INDEX_VERSION,
       },
       // 阈值/资格判定在 PC 侧依赖本地模型评测表；夹具显式带上被测表，避免依赖运行环境
       localProfiles: LOCAL_MODEL_RETRIEVAL_PROFILES,
@@ -5801,7 +5884,8 @@ describe('chat-core 跨语言 golden fixture', () => {
       thresholdCases: EMBEDDING_THRESHOLD_CASES.map((c) => ({
         config: c.config,
         requested: c.requested ?? null,
-        threshold: resolveSemanticThreshold(c.config as never, c.requested, LOCAL_MODEL_RETRIEVAL_PROFILES),
+        domain: c.domain ?? null,
+        threshold: resolveSemanticThreshold(c.config as never, c.requested, LOCAL_MODEL_RETRIEVAL_PROFILES, c.domain ?? 'lore'),
       })),
       configuredCases: EMBEDDING_CONFIGURED_CASES.map((config) => ({
         config,
@@ -5812,6 +5896,30 @@ describe('chat-core 跨语言 golden fixture', () => {
         matchMode: c.matchMode ?? null,
         eligible: isSemanticEligible({ priority: c.priority, matchMode: c.matchMode } as never),
       })),
+    })
+  })
+
+  it('semantic retrieval (chunk expand, entry max aggregate, rank)', () => {
+    writeFixture('semantic-retrieval', {
+      version: 1,
+      cases: SEMANTIC_RETRIEVAL_CASES.map((c) => {
+        const { items, meta } = expandEntryChunks(c.lbId, c.entryIds, c.vectors)
+        const hitLists = c.queries.map((q) => topKSimilarNormalized(l2Normalize(q), items, c.k, c.minScore))
+        const aggregates = aggregateEntryScores(hitLists, meta)
+        return {
+          lbId: c.lbId,
+          entryIds: c.entryIds,
+          vectors: c.vectors,
+          queries: c.queries,
+          k: c.k,
+          minScore: c.minScore,
+          items,
+          ranked: rankEntryAggregates(aggregates),
+        }
+      }),
+      idCases: [
+        { lbId: 'lb1', entryId: 'e1', chunkIndex: 2, itemId: chunkItemId('lb1', 'e1', 2), key: entryKey('lb1', 'e1') },
+      ],
     })
   })
 

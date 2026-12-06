@@ -137,7 +137,7 @@ export interface AIAPI {
   /** reason 供阶段0观测区分：user = 用户停止 / timeout = 空闲看门狗 / stop_string = 停止字符串命中 */
   cancelChat(requestId: string, reason?: 'user' | 'timeout' | 'stop_string'): Promise<void>
   testConnection(config: APIConfig): Promise<{ success: boolean; models?: string[]; error?: string }>
-  listModels(provider: ProviderType, baseUrl: string, apiKey: string): Promise<{ success: boolean; models?: string[]; error?: string }>
+  listModels(provider: ProviderType, baseUrl: string, apiKey: string, proxyUrl?: string): Promise<{ success: boolean; models?: string[]; error?: string }>
   /**
    * W1：回读该 (provider + 端点 + model + task + gate) 分桶的近期推理样本聚合。
    * 无样本或读取失败返回 null —— 调用方回退静态档案，生成不受影响。
@@ -172,6 +172,7 @@ export interface LorebookCompressPayload {
   apiKey: string
   baseUrl: string
   model: string
+  proxyUrl?: string
 }
 
 export interface LorebookKeywordLocalizationEntry {
@@ -208,6 +209,7 @@ export interface LorebookKeywordLocalizationPayload {
   apiKey: string
   baseUrl: string
   model: string
+  proxyUrl?: string
 }
 
 export interface LorebookKeywordLocalizationResult {
@@ -423,6 +425,10 @@ export interface SemanticHit {
   score: number
   /** 条目手写摘要（阶段三：预算紧张时代替全文注入） */
   summary?: string
+  /** v2 chunk 索引：命中分最高的切片下标（诊断用；条目级 max 聚合） */
+  bestChunkIndex?: number
+  /** v2 chunk 索引：该条目的切片总数（诊断用） */
+  chunkCount?: number
 }
 
 /** 嵌入服务连接配置（传输层，仅取 SemanticTriggerConfig 中的连接字段） */
@@ -465,16 +471,17 @@ export interface EmbeddingAPI {
   /** UEX-P1-28：订阅索引逐条目进度，返回取消订阅函数 */
   onIndexProgress(listener: (progress: LorebookIndexProgress) => void): () => void
   /** 查询多个世界书的索引状态 */
-  indexStatus(lorebookIds: string[], config?: EmbeddingEndpointConfig): Promise<Record<string, { indexed: number; model: string; updatedAt: number; stale: number }>>
+  indexStatus(lorebookIds: string[], config?: EmbeddingEndpointConfig): Promise<Record<string, { indexed: number; model: string; updatedAt: number; stale: number; upgradeRequired?: boolean }>>
   /** 删除世界书向量索引 */
   removeIndex(lorebookId: string): Promise<{ ok: boolean }>
-  /** 扫描文本语义检索，返回命中条目 */
+  /** 扫描文本语义检索，返回命中条目。secondaryQuery（末条用户消息）与主查询批量嵌入后按条目 max 融合。 */
   semanticSearch(payload: {
     scanText: string
     lorebookIds: string[]
     config: EmbeddingEndpointConfig
     threshold?: number
     maxResults?: number
+    secondaryQuery?: string
   }): Promise<SemanticHit[]>
   /** 为会话事实批量嵌入，返回向量数组（渲染进程负责存会话） */
   embedFacts(config: EmbeddingEndpointConfig, texts: string[]): Promise<number[][]>
@@ -840,166 +847,6 @@ export interface SessionSyncAPI {
   onSettingsChanged(callback: () => void): () => void
 }
 
-// ===================== 桥接层接口（/sync/v1 服务生命周期） =====================
-
-export interface BridgeConfig {
-  enabled: boolean
-  host: string
-  port: number
-  bindIps: string[]
-}
-
-export interface BridgeStatus {
-  running: boolean
-  config: BridgeConfig
-  bound: { host: string; port: number } | null
-}
-
-/** S9-07：Bridge API 仅保留 /sync/v1 服务生命周期（旧伴侣配对/设备管理已删除） */
-export interface BridgeAPI {
-  status(): Promise<BridgeStatus>
-  start(): Promise<{ ok: boolean; host?: string; port?: number; error?: string }>
-  stop(): Promise<{ ok: boolean }>
-  setConfig(partial: Partial<Pick<BridgeConfig, 'enabled' | 'host' | 'port'>>): Promise<{
-    ok: boolean
-    config?: BridgeConfig
-    error?: string
-  }>
-  wipeAll(): Promise<{ ok: boolean }>
-}
-
-/** S7-03：LAN 一次性授权状态（不含 secret / 私钥 / 会话密钥） */
-export interface SyncLanAuthUiState {
-  phase: 'idle' | 'open' | 'awaiting_confirm' | 'confirmed' | 'revoked' | 'expired'
-  sessionId: string | null
-  qrJson: string | null
-  expiresAt: number | null
-  host: string | null
-  port: number | null
-  displayName: string
-  fingerprint: string
-  peerDeviceName: string | null
-  peerPublicKey: string | null
-  shortAuth: string | null
-}
-
-/** 阶段 7 S7-03：同步中心 LAN 一次性授权 */
-export interface SyncLanAPI {
-  startAuth(input: { host: string; port: number; fingerprint: string; displayName: string }): Promise<SyncLanAuthUiState>
-  status(): Promise<SyncLanAuthUiState>
-  submitPeerHello(input: { sessionId: string; deviceName: string; androidPublicKey: string }): Promise<SyncLanAuthUiState>
-  confirmPeer(input: { sessionId: string; shortAuth: string }): Promise<{ ok: boolean; state: SyncLanAuthUiState; error?: string }>
-  revoke(): Promise<SyncLanAuthUiState>
-}
-
-/** S7-06/S7-07：同步中心冲突项（不含正文） */
-export interface SyncConflictItem {
-  id: string
-  entityType: string
-  entityId: string
-  localHash: string
-  remoteHash: string
-  localDeleted: boolean
-  remoteDeleted: boolean
-  status: string
-  suggestion: string
-}
-
-export interface SyncCenterStatus {
-  syncReady: boolean
-  needsFullRescan: boolean
-  healthReason: string | null
-  openConflicts: number
-  journalBacklog: number
-  heads: number
-  lanAuthPhase: 'idle' | 'open' | 'awaiting_confirm' | 'confirmed' | 'revoked' | 'expired' | string
-  lanSessionId: string | null
-  lanShortAuth: string | null
-  lanPeerDeviceName: string | null
-  lanExpiresAt: number | null
-  qrJson: string | null
-}
-
-/** 阶段 7 S7-06/S7-07：同步中心 */
-export interface SyncCenterAPI {
-  status(): Promise<SyncCenterStatus>
-  /** S9-07：获取 LAN 同步端点信息（host/port/fingerprint/displayName）供 QR 生成 */
-  lanEndpoint(): Promise<{ host: string; port: number; fingerprint: string; displayName: string }>
-  startLanAuth(input: { host: string; port: number; fingerprint: string; displayName: string }): Promise<SyncCenterStatus>
-  confirmPeer(input: { sessionId: string; shortAuth: string }): Promise<{ ok: boolean; error?: string; status: SyncCenterStatus }>
-  revokeLanAuth(): Promise<SyncCenterStatus>
-  listConflicts(status?: string): Promise<SyncConflictItem[]>
-  resolveConflict(input: { id: string; choice: 'local' | 'remote' | 'copy' | 'manual' }): Promise<{ ok: boolean; status: SyncCenterStatus }>
-  markFullRescan(reason: string): Promise<SyncCenterStatus>
-  /** S7-08：同步设备（对端）列表 */
-  listDevices(): Promise<SyncPeerDevice[]>
-  /** S7-08：退役设备（需 UI 二次确认）；退役后须当新设备重新授权 */
-  retireDevice(deviceId: string): Promise<{ ok: boolean; status: SyncCenterStatus }>
-  /** S7-08：tombstone 清理 dry-run（只统计，不压缩） */
-  tombstoneDryRun(opts?: { retainDays?: number; now?: number }): Promise<SyncTombstoneDryRun>
-  /** S9-01：启用同步域前只读升级预检（可取消；不写业务数据） */
-  runUpgradePrecheck(): Promise<SyncUpgradePrecheckReport>
-  /** S9-02：首次同步 dry-run 引导（标注初始资料侧与 genesis） */
-  buildFirstSyncPlan(input: SyncFirstSyncPlanInput): Promise<SyncFirstSyncPlan>
-}
-
-/** S9-01 预检报告（不含用户正文） */
-export interface SyncUpgradePrecheckReport {
-  ok: boolean
-  items: Array<{
-    kind: string
-    severity: 'block' | 'warn' | 'info'
-    target: string
-    detail: string
-  }>
-  freeBytes: number | null
-  requiredBytes: number
-  scannedAt: number
-}
-
-export interface SyncFirstSyncPlanInput {
-  localEntityCount: number
-  remoteEntityCount: number
-  localGenesisId: string | null
-  remoteGenesisId: string | null
-  localDatasetHash: string | null
-  remoteDatasetHash: string | null
-  localKnown?: Record<string, string>
-  remoteKnown?: Record<string, string>
-}
-
-export interface SyncFirstSyncPlan {
-  initialSide: 'local_pc' | 'remote_peer' | 'undetermined'
-  items: Array<{
-    kind: string
-    severity: 'info' | 'warn' | 'block'
-    message: string
-  }>
-  sameHashConvergeCount: number
-  trueConflictHint: string
-  allowFullReplaceWithConfirm: boolean
-}
-
-export interface SyncPeerDevice {
-  deviceId: string
-  displayName: string | null
-  retired: boolean
-  retiredAt: number | null
-  lastSeenAt: number | null
-  cursor: number
-  knownDevices: number
-}
-
-export interface SyncTombstoneDryRun {
-  total: number
-  compactible: number
-  blocked: number
-  blockedReasons: Record<string, number>
-  pendingDeviceIds: string[]
-  deviceCount: number
-  retiredCount: number
-}
-
 // ===================== 应用接口 =====================
 export interface AppAPI {
   /** 获取当前应用版本号 */
@@ -1093,9 +940,6 @@ export interface ExposedAPI {
   announcement: AnnouncementAPI
   updater: UpdaterAPI
   sessionSync: SessionSyncAPI
-  bridge: BridgeAPI
-  syncLan: SyncLanAPI
-  syncCenter: SyncCenterAPI
   app: AppAPI
   spatial: SpatialAPI
 }
