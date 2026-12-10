@@ -43,8 +43,15 @@ import {
   TOKEN_BUDGET_SAFETY,
 } from './chatConstants'
 import { cropHistory, applyDepthInserts, type DepthInsertItem } from './contextShared'
+import { applyPromptRegexRules, resolvePromptRegexRules } from './regex'
 import { buildUserPersonaBlock } from './userPersonaBlock'
 import type { ContextMessage } from './chatTypes'
+import {
+  assembleModularMessages,
+  formatWithAuxiliaryTemplate,
+  isModularPreset,
+  prepareModularSegments,
+} from './promptComposer'
 import {
   createContextShadowCollector,
   formatContextShadowSummary,
@@ -124,6 +131,8 @@ export interface BuildResult {
   sceneFactor: number
   /** 本次上下文实际采用的叙事模式，供调试界面展示。 */
   narrativeMode: NarrativeMode
+  /** 本轮实际附加到消息末尾的回复预填文本（仅非空时存在，供流式首包与正文拼接） */
+  appliedPrefill?: string
   pendingCompression?: PendingCompression
   /** 本轮触发的世界书条目 key（阶段二B recency 窗口更新用） */
   lorebookTriggeredIds?: string[]
@@ -270,9 +279,20 @@ export function buildContextMessagesFromData(
   }
 
   // 修复 #8: 保留图片消息（content 为空但有 images 时不丢弃）
-  const messages = data.chat.messages.filter(
+  const rawMessages = data.chat.messages.filter(
     (m) => (m.content || (m.images && m.images.length > 0)) && m.role !== 'system',
   )
+  // promptOnly 发送前非破坏性正则（按倒序深度过滤：0=最新消息；绝不修改存盘原文与屏幕显示）
+  const promptRegexRules = resolvePromptRegexRules(data.regexRules ?? [], character.id ? character : null)
+  const messages = promptRegexRules.length > 0
+    ? rawMessages.map((m, idx) => {
+        if (!m.content) return m
+        const depth = rawMessages.length - 1 - idx
+        const scope = m.role === 'user' ? 'input' : 'output'
+        const next = applyPromptRegexRules(m.content, promptRegexRules, scope, { depth })
+        return next === m.content ? m : { ...m, content: next }
+      })
+    : rawMessages
   // 首轮口径与示例对话一致：构建请求时本轮用户消息已经入列，因此用户消息不超过 1 条即为首轮。
   const isFirstTurn = messages.filter(m => m.role === 'user').length <= 1
   const context: ContextMessage[] = []
@@ -395,6 +415,7 @@ export function buildContextMessagesFromData(
   let memoryShadowPlan: MemoryCandidateSet | null = null
   let memoryShadowExisting: MemoryInjectionStats | null = null
   let memoryTakeoverSelectedIds: ReadonlySet<string> | null = null
+  const modularMemoryParts: string[] = []
   if (currentSession?.memoryEnabled) {
     const memoryBudget = Math.min(800, Math.floor((spatial ? spatialRemainingBudget : budgetBase) * 0.1))
     const semanticFacts = data.chat.semanticFactsHits
@@ -428,13 +449,16 @@ export function buildContextMessagesFromData(
       )
       if (materialized.currentState) {
         systemContent += '\n\n【当前状态】\n' + materialized.currentState
+        modularMemoryParts.push('【当前状态】\n' + materialized.currentState)
       }
       const factsText = formatMemoryFacts(materialized.facts)
       if (factsText) {
         systemContent += '\n\n【关键事实】\n' + factsText
+        modularMemoryParts.push('【关键事实】\n' + factsText)
       }
       if (materialized.timeline) {
         systemContent += '\n\n【对话时间线】\n' + materialized.timeline
+        modularMemoryParts.push('【对话时间线】\n' + materialized.timeline)
       }
       memoryShadowPlan = plan
       memoryTakeoverSelectedIds = new Set(selectedIds)
@@ -477,13 +501,16 @@ export function buildContextMessagesFromData(
       }
       if (fitted.currentState) {
         systemContent += '\n\n【当前状态】\n' + fitted.currentState
+        modularMemoryParts.push('【当前状态】\n' + fitted.currentState)
       }
       const factsText = formatMemoryFacts(fitted.facts)
       if (factsText) {
         systemContent += '\n\n【关键事实】\n' + factsText
+        modularMemoryParts.push('【关键事实】\n' + factsText)
       }
       if (fitted.timeline) {
         systemContent += '\n\n【对话时间线】\n' + fitted.timeline
+        modularMemoryParts.push('【对话时间线】\n' + fitted.timeline)
       }
       if (shadow) {
         const fallbackPlan = buildMemoryCandidateSet({
@@ -764,6 +791,229 @@ export function buildContextMessagesFromData(
     })
   }
 
+  // ===== 条目化 Prompt 编排路径（promptMode === 'modular'）=====
+  // 传统扁平预设完全不进入本分支，保证存量数据、测试与 golden fixture 字节级零回归。
+  if (isModularPreset(preset)) {
+    const aux = preset.auxiliaryPrompts
+    const generationType = opts?.generationType ?? (opts?.continuation ? 'continue' : 'normal')
+    const defaultContinuationInstruction = '请直接接续上一段内容的结尾继续写作，保持相同的风格、语气和叙事视角。不要重复已有内容，直接输出续写部分。'
+    const rawCharDesc = character.description
+      ? replaceVariables(character.description, userName, charNameForVars)
+      : ''
+    const rawCharPersonality = character.personality
+      ? formatWithAuxiliaryTemplate(
+          replaceVariables(character.personality, userName, charNameForVars),
+          aux?.personalityFormat,
+          'personality',
+          '性格：',
+        )
+      : ''
+    const rawScenario = shouldSendScenario && character.scenario
+      ? formatWithAuxiliaryTemplate(
+          replaceVariables(character.scenario, userName, charNameForVars),
+          aux?.scenarioFormat,
+          'scenario',
+          '场景：',
+        )
+      : ''
+    const wrapWi = (items: string[]) => items
+      .filter((s) => s.trim().length > 0)
+      .map((s) => formatWithAuxiliaryTemplate(s, aux?.wiFormat, 'wi'))
+
+    const modularThoughtBody = buildThoughtContractBody({
+      narrativeMode,
+      subjectName: narrativeMode === 'omniscient' ? `「${charNameForVars}」` : charNameForVars,
+    })
+    const modularPostHistory = character.postHistoryInstructions
+      ? replaceVariables(character.postHistoryInstructions, userName, charNameForVars)
+      : ''
+    const modularBodyFormat = buildMainChatOutputPrompt(plan.responsePolicy)
+
+    const authorNoteTopTexts = [
+      ...lorebookRenderPlan.authorsNoteTop,
+      ...(anText && anConfig!.position === 'top' ? [anText] : []),
+    ]
+    const authorNoteMiddleOrBottom = anText && anConfig!.position !== 'top'
+      ? {
+          content: anText,
+          depth: anConfig!.position === 'middle' ? Math.max(0, anConfig!.depth) : 0,
+          order: -1,
+        }
+      : null
+
+    const prepared = prepareModularSegments({
+      preset,
+      character,
+      userName,
+      charName: charNameForVars,
+      generationType,
+      continuation: opts?.continuation === true,
+      macroCtx,
+      slots: {
+        worldInfoBefore: wrapWi(lorebookRenderPlan.beforeCharacter),
+        personaDescription: personaBlock,
+        charDescription: rawCharDesc,
+        charPersonality: rawCharPersonality,
+        scenario: rawScenario,
+        worldInfoAfter: wrapWi([...lorebookRenderPlan.afterCharacter, ...lorebookRenderPlan.promptEnd]),
+        dialogueExamples: [
+          ...lorebookRenderPlan.beforeExamples,
+          ...(exampleDialogContent ? [exampleDialogContent] : []),
+          ...lorebookRenderPlan.afterExamples,
+        ],
+        qingyuMemory: modularMemoryParts.join('\n\n'),
+        qingyuPostHistory: modularPostHistory,
+        qingyuNarrativeMode: narrativeModePrompt,
+        qingyuThoughtContract: `【输出格式要求】\n${modularThoughtBody}`,
+        qingyuBodyFormat: modularBodyFormat,
+        qingyuSpatial: spatialText,
+      },
+      authorNoteTopTexts,
+      authorNoteMiddleOrBottom,
+      lorebookAtDepth: atDepthItems,
+      lorebookAuthorsNoteBottom: lorebookRenderPlan.authorsNoteBottom,
+      defaultContinuationInstruction,
+      model,
+    })
+
+    const historyImageTokens = messages.reduce(
+      (s, m) => s + (m.role === 'user' ? estimateImageTokens(m.images?.length ?? 0) : 0),
+      0,
+    )
+    let usedTokens = prepared.fixedTokens + historyImageTokens
+    const { recent: recentMessages, droppedStartTs, droppedEndTs, droppedTokens, droppedEndIndex } = cropHistory(
+      messages, usedTokens, budgetBase, model,
+    )
+
+    const compression = settings.contextCompression ?? { enabled: true, minDropTokens: 2000 }
+    let compressedSummaryInjected = ''
+    let pendingCompression: PendingCompression | undefined
+    const hasTimelineMemory = Boolean(currentSession?.memory?.trim())
+    if (compression.enabled && !hasTimelineMemory && droppedTokens > 0 && currentSession) {
+      const covered = validCompression(currentSession, data.chat.messages) && !!currentSession.compressedSummary
+        && !!currentSession.compressedRange
+        && droppedStartTs >= currentSession.compressedRange.startTs
+        && droppedEndTs <= currentSession.compressedRange.endTs
+      if (currentSession.compressedSummary && covered) {
+        compressedSummaryInjected = currentSession.compressedSummary
+      } else if (droppedTokens >= (compression.minDropTokens ?? 2000)) {
+        pendingCompression = {
+          characterId: character.id,
+          sessionId: data.chat.currentSessionId ?? '',
+          droppedText: droppedEndIndex >= 0
+            ? messages.slice(0, droppedEndIndex + 1).map((m) =>
+                `${m.role === 'user' ? userName : charNameForVars}: ${m.content}`,
+              ).join('\n')
+            : '',
+          droppedStartTs,
+          droppedEndTs,
+          source: {
+            ...featureSource(
+              data.chat.messages.filter((m) => m.timestamp >= droppedStartTs && m.timestamp <= droppedEndTs),
+              'range',
+              featureSessionRef(currentSession),
+            ),
+            range: { startTs: droppedStartTs, endTs: droppedEndTs },
+          },
+          expectedCompression: compressionVersion(currentSession),
+        }
+      }
+    }
+
+    const historySegment: ContextMessage[] = []
+    if (compressedSummaryInjected) {
+      historySegment.push({
+        role: 'system',
+        content: '【早期对话压缩摘要】\n' + compressedSummaryInjected,
+        keepSeparate: true,
+        debugSource: { kind: 'protocol', id: 'compressed-summary', label: '早期对话压缩摘要' },
+      })
+    }
+    for (const msg of recentMessages) {
+      const isUser = msg.role === 'user'
+      historySegment.push({
+        role: isUser ? 'user' : 'assistant',
+        content: msg.content,
+        ...(isUser && msg.images?.length ? { images: msg.images } : {}),
+        debugSource: { kind: 'history', id: msg.id, label: isUser ? '历史（用户）' : '历史（角色）' },
+      })
+    }
+
+    const combined = assembleModularMessages(prepared, historySegment)
+
+    // Instruct 模板（仅无显式 prefill 时才追加空 assistant）
+    const instructTemplate = resolveEffectiveTemplate(
+      preset.contextTemplate,
+      profile?.provider || 'openai',
+      model,
+      profile?.useInstructTemplate,
+    )
+    if (!opts?.continuation && !prepared.appliedPrefill && instructTemplate?.appendAssistantPrefix && charNameForVars) {
+      combined.push({ role: 'assistant', content: '' })
+    }
+
+    // 空间画板终校验与最小化降级（与传统路径等价护栏）
+    if (spatial && spatialDiagnostics) {
+      const available = Math.min(budgetBase, maxContext - reservedOutput - 128)
+      let actual = combined.reduce((sum, message) => sum + estimateTokens(message.content, model), 0)
+      if (actual > available && spatialText !== spatial.minimalText) {
+        for (const message of combined) {
+          message.content = message.content.replace(spatialText, spatial.minimalText)
+        }
+        spatialDiagnostics.tokens = estimateTokens(spatial.minimalText, model)
+        usedTokens = Math.max(0, usedTokens - estimateTokens(spatialText, model) + spatialDiagnostics.tokens)
+        spatialDiagnostics.cropped.push('空间补充关系：最终输入预算不足')
+        actual = combined.reduce((sum, message) => sum + estimateTokens(message.content, model), 0)
+      }
+      if (actual > available) {
+        throw new Error('当前上下文无法保留必要位置关系，请减少设定或世界书内容后再发送')
+      }
+    }
+
+    const provider = profile?.provider || 'openai'
+    const processedContext = convertMessages(
+      provider,
+      combined,
+      { charName: charNameForVars, userName },
+      { postProcessing: preset.promptPostProcessing ?? 'merge' },
+    )
+    const lastConverted = processedContext[processedContext.length - 1]
+    const finalAppliedPrefill = lastConverted?.role === 'assistant' && lastConverted.isPrefill && lastConverted.content.trim()
+      ? lastConverted.content
+      : undefined
+
+    const contextShadow = shadow?.collect({ budgetTokens: budgetBase, reportedUsageTokens: usedTokens })
+    const inputAudit = shadow
+      ? auditMessagesAsSerializedInput(processedContext, {
+          provider,
+          model,
+          reservedOutputTokens: reservedOutput,
+          contextLimit: maxContext,
+        })
+      : undefined
+
+    return {
+      messages: processedContext,
+      ...(spatialDiagnostics ? { spatialContext: spatialDiagnostics } : {}),
+      lastContextUsage: { used: usedTokens, max: budgetBase },
+      responsePolicy: plan.responsePolicy,
+      requestMaxTokens: plan.requestMaxTokens,
+      requestBudget: plan.requestBudget,
+      responseIntent: plan.responseIntent,
+      sceneFactor: plan.sceneFactor,
+      narrativeMode,
+      ...(finalAppliedPrefill ? { appliedPrefill: finalAppliedPrefill } : {}),
+      pendingCompression,
+      lorebookTriggeredIds,
+      lorebookCompressions,
+      lorebookCompressionCacheHitKeys,
+      lorebookTimedEffects,
+      lorebookDiagnostics,
+      ...(contextShadow ? { contextShadow } : {}),
+      ...(inputAudit ? { inputAudit } : {}),
+    }
+  }
+
   // 如果示例位置是 after_system（默认），在这里插入
   if (exampleDialogPosition === 'after_system') {
     for (const content of lorebookRenderPlan.beforeExamples) {
@@ -992,6 +1242,29 @@ export function buildContextMessagesFromData(
     })
   }
 
+  // 扁平预设可选回复预填（仅显式配置且非续写时追加；缺省完全不改原消息序列）
+  let flatAppliedPrefill: string | undefined
+  if (
+    preset?.assistantPrefill
+    && preset.assistantPrefill.length > 0
+    && (!opts?.continuation || preset.skipPrefillOnContinue === false)
+  ) {
+    const renderedPrefill = expandMacros(
+      replaceVariables(preset.assistantPrefill, userName, charNameForVars),
+      macroCtx,
+    )
+    if (renderedPrefill.trim().length > 0) {
+      flatAppliedPrefill = renderedPrefill
+      context.push({
+        role: 'assistant',
+        content: renderedPrefill,
+        isPrefill: true,
+        keepSeparate: true,
+        debugSource: { kind: 'prefill', id: 'assistant-prefill', label: '回复预填' },
+      })
+    }
+  }
+
   // Assistant Prefix：在上下文末尾添加空的 assistant 消息，引导模型输出格式
   // 对于 instruct 模式且 appendAssistantPrefix=true 的情况，添加角色名前缀
   // 续写模式跳过：空 prefix 会被 merge 进续写指令之后，干扰续写引导
@@ -1001,7 +1274,7 @@ export function buildContextMessagesFromData(
     model,
     profile?.useInstructTemplate,
   )
-  if (!opts?.continuation && instructTemplate?.appendAssistantPrefix && charNameForVars) {
+  if (!opts?.continuation && !flatAppliedPrefill && instructTemplate?.appendAssistantPrefix && charNameForVars) {
     context.push({
       role: 'assistant',
       content: '',  // 空内容，让模型续写
@@ -1102,6 +1375,7 @@ export function buildContextMessagesFromData(
     responseIntent: plan.responseIntent,
     sceneFactor: plan.sceneFactor,
     narrativeMode,
+    ...(flatAppliedPrefill ? { appliedPrefill: flatAppliedPrefill } : {}),
     pendingCompression,
     lorebookTriggeredIds,
     lorebookCompressions,
@@ -1154,6 +1428,7 @@ export function buildChatParamsFromData(
     frequencyPenalty: preset?.frequencyPenalty ?? 0,
     presencePenalty: preset?.presencePenalty ?? 0,
     stream: settings.streamOutput,
+    promptCaching: settings.promptCachingEnabled !== false,
     instructTemplate,
     // 阶段8（§4.3）：门控指令由预算结果反推（tokens 即本轮推理预留），与 PC 同口径
     ...(plan.requestBudget?.gate

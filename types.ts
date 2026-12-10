@@ -70,6 +70,10 @@ export interface AICompletion {
     promptTokens: number
     completionTokens: number
     reasoningTokens?: number
+    /** 命中前缀缓存的输入 token 数（Claude cache_read / OpenAI cached_tokens / DeepSeek cache_hit / Gemini cachedContent） */
+    cacheReadTokens?: number
+    /** 写入前缀缓存的输入 token 数（Claude cache_creation_input_tokens） */
+    cacheWriteTokens?: number
   }
   /**
    * 阶段8（§4.3）：适配器本轮的门控探测结论（400 字段拒绝 / 静默忽略 disable / 是否上报推理用量）。
@@ -81,6 +85,8 @@ export interface AICompletion {
    * `reasoning_gate_exceeded` 终局并执行至多一次降档恢复，不再依赖中文错误文本。
    */
   earlyAbort?: boolean
+  /** 适配器因扩展思考冲突或端点 400 拒绝而主动剥离了末尾 Assistant Prefill */
+  prefillDropped?: boolean
 }
 
 /**
@@ -245,9 +251,11 @@ export interface Message {
   generationNotice?: string
   /** 阶段5：正文渲染模式。blocks = 语义分块渲染（新内容）；缺省 markdown = 旧消息兼容渲染。 */
   contentRenderMode?: 'markdown' | 'blocks'
+  /** 分支复制时的最原始消息 ID（用于多级分叉精准溯源与跨支对比，避免 _b_b 拼接） */
+  originMessageId?: string
 }
 
-/** 单条消息的字符统计 */
+/** 单条消息的字符/Token 统计 */
 export interface MessageCharUsage {
   /** 用户输入字符数 */
   inputChars: number
@@ -255,12 +263,22 @@ export interface MessageCharUsage {
   outputChars: number
   /** 总字符数 */
   totalChars: number
+  /** 精确输入 token（含缓存读写；上游未上报时缺省） */
+  promptTokens?: number
+  /** 精确输出 token */
+  completionTokens?: number
+  /** 命中前缀缓存的 token */
+  cacheReadTokens?: number
+  /** 写入前缀缓存的 token */
+  cacheWriteTokens?: number
+  /** 推理 token */
+  reasoningTokens?: number
   /** 使用的模型 */
   model: string
   timestamp: number
 }
 
-/** 用量记录（持久化到 usage.json） */
+/** 用量记录（持久化到 usage.json；Token 字段可选，完全向后兼容历史字符记录） */
 export interface UsageRecord {
   id: string
   timestamp: number
@@ -270,6 +288,18 @@ export interface UsageRecord {
   inputChars: number
   outputChars: number
   totalChars: number
+  /** 精确总输入 token（已包含缓存读写，与 OpenAI/Gemini/DeepSeek 口径统一） */
+  promptTokens?: number
+  /** 精确输出 token */
+  completionTokens?: number
+  /** 命中前缀缓存的输入 token */
+  cacheReadTokens?: number
+  /** 写入前缀缓存的输入 token（Claude 专属） */
+  cacheWriteTokens?: number
+  /** 推理 token */
+  reasoningTokens?: number
+  /** 提供商类型 */
+  provider?: ProviderType
 }
 
 /** 用户身份/人设 */
@@ -421,6 +451,41 @@ export interface ChatSession {
    * （条目编辑后 key 变化，缓存天然失效）。仅保留少量条目（LRU 淘汰）。
    */
   lorebookCompressionCache?: Record<string, LorebookCompressionCacheEntry>
+  /** 父会话 ID；缺省/null 表示独立根会话 */
+  parentSessionId?: string | null
+  /** 所属时间线根会话 ID（便于快速归组同一棵剧情树） */
+  rootSessionId?: string | null
+  /** 在父会话中触发分叉的那条消息 ID */
+  branchFromMessageId?: string | null
+  /** 跨多级分叉稳定溯源的消息原始 ID（取源消息 originMessageId ?? id） */
+  branchFromOriginMessageId?: string | null
+  /** 分叉发生在父会话的第几楼（1-based） */
+  branchFromIndex?: number
+  /** 分叉点消息简短预览（≤ 60 字；父会话删除后仍可保留溯源上下文） */
+  branchFromPreview?: string
+  /** 分支备注 / 结局标签（如「HE 线」「黑化尝试」） */
+  branchNote?: string
+  /** 分支色标 */
+  branchColor?: BranchColor
+  /** 当前会话内的剧情存档点（Checkpoints）列表 */
+  checkpoints?: SessionCheckpoint[]
+}
+
+/** 分支色标（与轻语 6 套主题色呼应） */
+export type BranchColor = 'amber' | 'emerald' | 'ocean' | 'rose' | 'purple' | 'cyan'
+
+/** 会话内的剧情存档点 */
+export interface SessionCheckpoint {
+  id: string
+  /** 指向当前会话中的消息 ID */
+  messageId: string
+  /** 存档点对应的 1-based 楼层号 */
+  messageIndex: number
+  /** 玩家自定义的存档标签（如「告白前」「选择潜入旧钟楼」） */
+  label: string
+  /** 存档点消息的简短预览（≤ 60 字） */
+  excerpt: string
+  createdAt: number
 }
 
 /** 世界书超限压缩缓存条目（会话持久化） */
@@ -568,6 +633,98 @@ export interface Lorebook {
   }
 }
 
+/** 预设编排模式：flat = 传统双文本框（缺省兼容）；modular = 条目化编排 */
+export type PresetPromptMode = 'flat' | 'modular'
+
+/** 条目角色 */
+export type PromptEntryRole = 'system' | 'user' | 'assistant'
+
+/** 条目注入模式：relative = 随列表相对顺序编排；in_chat = 按深度插入历史对话内部 */
+export type PromptInjectionPosition = 'relative' | 'in_chat'
+
+/** 生成触发类型（对齐 contextBuilder BuildOptions['generationType']） */
+export type PromptGenerationTrigger =
+  | 'normal'
+  | 'continue'
+  | 'impersonate'
+  | 'swipe'
+  | 'regenerate'
+  | 'quiet'
+
+/** 跨供应商消息后处理策略 */
+export type PromptPostProcessingMode =
+  | 'default'
+  | 'merge'
+  | 'semi_strict'
+  | 'strict'
+  | 'none'
+
+/** 预置动态槽位标识符（ST 8 个标准 Marker + 轻语 6 个原生协议槽位） */
+export type BuiltinPromptMarkerId =
+  | 'worldInfoBefore'
+  | 'personaDescription'
+  | 'charDescription'
+  | 'charPersonality'
+  | 'scenario'
+  | 'dialogueExamples'
+  | 'worldInfoAfter'
+  | 'chatHistory'
+  | 'qingyuMemory'
+  | 'qingyuNarrativeMode'
+  | 'qingyuBodyFormat'
+  | 'qingyuThoughtContract'
+  | 'qingyuSpatial'
+  | 'qingyuPostHistory'
+
+/** 上下文调试来源标注（只用于预览/调试展示，适配器发送前剥离） */
+export interface PromptDebugSource {
+  kind: 'preset_entry' | 'marker' | 'history' | 'prefill' | 'protocol' | 'lorebook' | 'author_note'
+  id: string
+  label: string
+  depth?: number
+}
+
+/** 单条 Prompt 编排项 */
+export interface PromptEntry {
+  /** 唯一标识：ST 标准 identifier（如 'main'、'jailbreak'、'charDescription'）或自定义 ID */
+  id: string
+  /** 显示名称（列表展示与上下文调试来源标签） */
+  name: string
+  /** 是否启用 */
+  enabled: boolean
+  /** true = 动态数据槽位（由运行时填充）；false = 静态文本提示词 */
+  marker: boolean
+  /** 当 marker=true 时指向具体内置槽位；未知 ST marker 留空并在运行时跳过 */
+  markerId?: BuiltinPromptMarkerId
+  /** 消息角色 */
+  role: PromptEntryRole
+  /** 提示词模板内容（支持 {{user}}/{{char}} 与宏；marker=true 时为空串） */
+  content: string
+  /** 注入位置：relative 跟随数组顺序；in_chat 按 depth 注入 chatHistory 内部 */
+  injectionPosition: PromptInjectionPosition
+  /** 仅 in_chat 生效：距历史末尾的楼层深度（0 = 紧跟最后一条消息之后） */
+  injectionDepth?: number
+  /** 仅 in_chat 生效：同深度排序权重（升序，ST 默认 100） */
+  injectionOrder?: number
+  /** 仅在指定生成类型触发；空数组或 undefined 表示所有类型均生效 */
+  injectionTrigger?: PromptGenerationTrigger[]
+  /** ST 语义：true 时禁止角色卡 systemPrompt / postHistoryInstructions 覆盖此条目 */
+  forbidOverrides?: boolean
+  /** 是否在聊天侧「快捷设置」中露出快捷开关 */
+  quickToggle?: boolean
+  /** 条目来源标记（用于 UI 展示与无损导出） */
+  source?: 'builtin' | 'custom' | 'st_import'
+}
+
+/** ST / 通用辅助提示词模板 */
+export interface PresetAuxiliaryPrompts {
+  continueNudge?: string
+  impersonation?: string
+  personalityFormat?: string
+  scenarioFormat?: string
+  wiFormat?: string
+}
+
 /** 预设 */
 export interface Preset {
   id: string
@@ -593,15 +750,45 @@ export interface Preset {
   exampleDialogMode?: 'always' | 'first_turn' | 'off'
   /** 预设级心理描写格式开关；undefined = 跟随全局设置 */
   enableThoughtFormat?: boolean
+  /** 编排模式：undefined 或 'flat' 走传统路径；'modular' 走条目化编排 */
+  promptMode?: PresetPromptMode
+  /** 条目列表（数组顺序即 relative 编排顺序） */
+  promptEntries?: PromptEntry[]
+  /** 回复预填文本（追加为末尾 assistant 消息，引导模型输出开头） */
+  assistantPrefill?: string
+  /** 续写模式是否跳过回复预填（默认 true） */
+  skipPrefillOnContinue?: boolean
+  /** 跨供应商消息合并与非首部 system 处理策略 */
+  promptPostProcessing?: PromptPostProcessingMode
+  /** 辅助提示词模板 */
+  auxiliaryPrompts?: PresetAuxiliaryPrompts
+  /** 导入来源标记 */
+  sourceFormat?: 'qingyu' | 'standard' | 'sillytavern'
+  /** 往返保真命名空间：保存未支持但无害的原始外部字段（体积受控） */
+  foreign?: Record<string, unknown>
+}
+
+/** 现代预设导入结构化摘要 */
+export interface PresetImportSummary {
+  totalEntries: number
+  enabledEntries: number
+  inChatEntries: number
+  hasAssistantPrefill: boolean
+  matchedOrderScope?: number | 'array_fallback'
+  /** 原文件携带的最大输出上限（K1：导入转为自动预算时保留告知） */
+  originalMaxTokens?: number
+  notices: string[]
 }
 
 /** 预设 JSON 导入结果（包含兼容转换信息） */
 export interface PresetImportResult {
   preset: Preset
-  /** qingyu = 项目原生格式；standard = 蛇形字段的通用/酒馆预设格式 */
-  sourceFormat: 'qingyu' | 'standard'
+  /** qingyu = 项目原生格式；standard = 蛇形字段的通用预设格式；sillytavern = ST 现代条目化预设 */
+  sourceFormat: 'qingyu' | 'standard' | 'sillytavern'
   /** 源文件中当前运行时无法应用、因此未导入的字段 */
   unsupportedFields: string[]
+  /** 现代条目化预设的导入结构化摘要（扁平/标准格式省略以保持历史契约不变） */
+  summary?: PresetImportSummary
 }
 
 /** 群聊初始化前置设定：AI 分析成员卡后生成的共同场景提示词（群级，PC 本地数据）。 */
@@ -696,6 +883,8 @@ export interface GroupMessage {
   generationNotice?: string
   /** 阶段5：正文渲染模式。blocks = 语义分块渲染（新内容）；缺省 markdown = 旧消息兼容渲染。 */
   contentRenderMode?: 'markdown' | 'blocks'
+  /** 分支复制时的最原始消息 ID（用于多级分叉精准溯源与跨支对比，避免 _b_b 拼接） */
+  originMessageId?: string
 }
 
 /** 自定义字体信息 */
@@ -776,6 +965,27 @@ export interface GroupSession {
   lorebookTimedEffects?: LorebookTimedEffectsState
   /** 世界书超限压缩缓存（阶段三，同 ChatSession） */
   lorebookCompressionCache?: Record<string, LorebookCompressionCacheEntry>
+  /** ---- 剧情分支与存档点（可选扩展字段，零迁移向后兼容） ---- */
+  /** 直接父会话 ID（独立根时间线为 null 或缺省） */
+  parentSessionId?: string | null
+  /** 所在分支树的根会话 ID（便于快速分组与按树筛选） */
+  rootSessionId?: string | null
+  /** 从父会话哪一条消息 ID 分叉出来 */
+  branchFromMessageId?: string | null
+  /** 分叉点消息的最原始 originMessageId（用于多级分叉溯源与跨支对比） */
+  branchFromOriginMessageId?: string | null
+  /** 分叉点在父会话中的 1-based 楼层号（边标签展示「第 N 楼分叉」） */
+  branchFromIndex?: number
+  /** 分叉点消息的纯文本摘要（≤60 字，已清洗思维链与前端卡源码） */
+  branchFromPreview?: string
+  /** 用户自定义的分支剧情备注（例如「真结局线」「选择信任」） */
+  branchNote?: string
+  /** 节点色标（与 6 套主题色对齐） */
+  branchColor?: BranchColor
+  /** 剧情存档点（按楼层升序存储） */
+  checkpoints?: SessionCheckpoint[]
+  /** 最后一条消息摘要（展示用，由 listSessions 按需附带或为空） */
+  lastMessage?: string
 }
 
 /** AI 后端提供商类型 */
@@ -906,6 +1116,8 @@ export interface Settings {
   lorebookRatio?: number
   /** 是否启用字符用量统计 */
   enableUsageTracking?: boolean
+  /** 自动前缀缓存（Prompt Caching）：默认开启；对 Claude / OpenRouter Claude 注入 cache_control（400 自动无感降级），并计量各平台缓存命中 Token */
+  promptCachingEnabled?: boolean
   /** 用户时区（用于按天统计） */
   timezone?: string
   /** 是否使用角色封面作为聊天背景（未设置封面的角色回退到手动背景） */
@@ -952,6 +1164,26 @@ export interface Settings {
     legacyLorebookRatio?: number
     legacyProfileMaxContexts?: Record<string, number>
   }
+  /** 前端美化卡与动态状态面板配置（双轨架构） */
+  frontendCards?: FrontendCardSettings
+  /**
+   * 角色级沙箱脚本信任列表（仅存本地 Settings，绝不随角色卡导入/导出传播，防供应链信任污染）。
+   */
+  trustedWidgetCharacterIds?: string[]
+}
+
+/** 前端美化卡与动态状态面板设置 */
+export interface FrontendCardSettings {
+  /** 轨 A：原生结构化动态状态面板总开关（默认 true） */
+  nativeStatusCardEnabled?: boolean
+  /** 轨 B：社区 HTML/CSS 前端美化卡渲染总开关（默认 true） */
+  htmlCardEnabled?: boolean
+  /** 轨 B：是否允许已信任角色的含脚本动态前端卡在隔离沙箱中运行（默认 true） */
+  allowSandboxedScripts?: boolean
+  /** 沙箱内是否允许加载 https 远程图片（K3：默认 false，仅允许 data: 内联图片） */
+  allowRemoteImages?: boolean
+  /** K4：长对话中自动挂载活跃沙箱 iframe 的最近消息数上限（默认 3，范围 1–10） */
+  maxActiveSandboxes?: number
 }
 
 /** 用户人设注入配置（ST 的 User Persona description placement） */
@@ -1153,14 +1385,22 @@ export interface RegexRule {
   scope: 'input' | 'output' | 'both'
   /** 分组名（按用途组织：翻译修复 / 格式清理 / 越狱清理 等，空 = 未分组） */
   group?: string
-  /** 处理阶段：text = 生成/输入文本（默认），markdown = 渲染前文本（仅 output，在 text 规则之后应用） */
-  stage?: 'text' | 'markdown'
+  /** 处理阶段：text = 写入原文（默认），markdown = 仅展示层渲染前替换（markdownOnly），prompt = 仅发送给 AI 前上下文清洗（promptOnly） */
+  stage?: 'text' | 'markdown' | 'prompt'
   /** 触发条件：文本匹配此正则才执行本规则（空 = 总是执行） */
   triggerPattern?: string
   /** 触发条件正则标志 */
   triggerFlags?: string
   /** 停止字符串（output）：生成文本命中后终止输出并截断（可多条） */
   stopStrings?: string[]
+  /** 归属角色 ID：非空时仅在对应角色的会话中生效；缺省/空表示全局规则 */
+  characterId?: string | null
+  /** 深度窗口下限（ST minDepth 兼容，0 = 最新消息，1 = 倒数第 2 条；作用于 markdown / prompt 阶段） */
+  minDepth?: number | null
+  /** 深度窗口上限（ST maxDepth 兼容；作用于 markdown / prompt 阶段） */
+  maxDepth?: number | null
+  /** 命中替换前从匹配片段与捕获组中裁剪的子串列表（ST trimStrings 兼容） */
+  trimStrings?: string[]
 }
 
 // ===================== 快捷回复 =====================
@@ -1199,7 +1439,13 @@ export interface ChatParams {
   requestId: string
   /** 稳定的对话 ID，供需要会话路由的供应商使用；独立辅助调用可省略。 */
   sessionId?: string
-  messages: { role: 'system' | 'user' | 'assistant'; content: string; images?: string[] }[]
+  messages: {
+    role: 'system' | 'user' | 'assistant'
+    content: string
+    images?: string[]
+    isPrefill?: boolean
+    debugSource?: PromptDebugSource
+  }[]
   provider: ProviderType
   apiKey: string
   baseUrl: string
@@ -1212,6 +1458,8 @@ export interface ChatParams {
   frequencyPenalty: number
   presencePenalty: number
   stream: boolean
+  /** 是否对支持显式缓存断点的适配器（Claude / OpenRouter Claude）注入 Prompt Caching 标记；400 自动降级 */
+  promptCaching?: boolean
   /** 辅助型请求可关闭推理；不支持该能力的适配器忽略此字段。 */
   /**
    * 阶段8（§4.3）：本轮推理门控指令。由主进程在发请求前用
@@ -1356,6 +1604,15 @@ export interface AggregatedUsage {
   outputChars: number
   totalChars: number
   count: number
+  /** 精确 Token 汇总（旧端/纯字符记录为 0） */
+  promptTokens?: number
+  completionTokens?: number
+  totalTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  reasoningTokens?: number
+  /** 含精确 Token 上报的调用次数（用于区分历史纯字符记录） */
+  tokenRecordCount?: number
 }
 
 /** 用量汇总 */
@@ -1364,4 +1621,13 @@ export interface UsageSummary {
   totalOutput: number
   totalChars: number
   count: number
+  /** 精确 Token 全局汇总 */
+  promptTokens?: number
+  completionTokens?: number
+  totalTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  reasoningTokens?: number
+  /** 含精确 Token 上报的调用次数 */
+  tokenRecordCount?: number
 }

@@ -17,7 +17,7 @@
  * 重叠，本轮不改该文件；fixture 钉住本实现，Kotlin 端由本实现对齐。
  */
 
-import type { MemoryFactRecord } from '../types'
+import type { MemoryFactRecord, Preset } from '../types'
 import { buildGroupRosterIntro, buildGroupTurnRulesPrompt } from '../groupChatPrompt'
 import { buildGroupNarrativeModePrompt, resolveNarrativeMode } from '../narrativeMode'
 import { buildThoughtContractBody } from '../thoughtContract'
@@ -31,6 +31,7 @@ import { estimateTokens, estimateImageTokens } from './tokenCounter'
 import { cropHistory, applyDepthInserts, type DepthInsertItem } from './contextShared'
 import { buildUserPersonaBlock } from './userPersonaBlock'
 import { TOKEN_BUDGET_SAFETY } from './chatConstants'
+import { extractModularPromptBuckets, isModularPreset } from './promptComposer'
 import {
   buildFreeMemberCards,
   buildTargetMemberCard,
@@ -106,11 +107,11 @@ export interface GroupContextBuildInput {
   }
   /** 语义检索命中的事实（有命中时只注入命中；无命中注入全量 memoryFacts）。 */
   semanticFacts?: Array<{ text: string; score: number } | string>
-  preset?: {
+  preset?: (Partial<Preset> & {
     systemPrompt?: string
     jailbreak?: string
     contextTemplate?: string
-  } | null
+  }) | null
   profile?: {
     provider?: string
     useInstructTemplate?: boolean
@@ -296,12 +297,32 @@ export function buildGroupContextMessagesFromData(
     systemContent += lorebookAtEnd
   }
 
-  // ---- 10. 预设 systemPrompt / jailbreak ----
-  if (input.preset?.systemPrompt) {
-    systemContent += '\n\n' + replaceVariables(input.preset.systemPrompt, userName, charNameForVars)
-  }
-  if (input.preset?.jailbreak && input.preset.jailbreak.trim()) {
-    systemContent += '\n\n' + replaceVariables(input.preset.jailbreak, userName, charNameForVars)
+  // ---- 10. 预设：扁平走 systemPrompt/jailbreak；条目化提取三桶（历史前 / 深度 / 历史后） ----
+  const groupMacroCtx = buildMacroContext(
+    messages.map((m) => ({
+      role: (m.characterId === '__user__') ? 'user' as const : 'assistant' as const,
+      content: m.content,
+    })),
+    { userName, charName: charNameForVars, groupName: group.name },
+  )
+  const modularPreset = isModularPreset(input.preset as Preset | null | undefined)
+    ? (input.preset as Preset)
+    : null
+  const modularBuckets = modularPreset
+    ? extractModularPromptBuckets(modularPreset, {
+        userName,
+        charName: charNameForVars,
+        generationType: 'normal',
+        macroCtx: groupMacroCtx,
+      })
+    : null
+  if (!modularBuckets) {
+    if (input.preset?.systemPrompt) {
+      systemContent += '\n\n' + replaceVariables(input.preset.systemPrompt, userName, charNameForVars)
+    }
+    if (input.preset?.jailbreak && input.preset.jailbreak.trim()) {
+      systemContent += '\n\n' + replaceVariables(input.preset.jailbreak, userName, charNameForVars)
+    }
   }
 
   // ---- 11. 最终叙事约束（与 chatMode 正交） ----
@@ -327,6 +348,11 @@ export function buildGroupContextMessagesFromData(
   }
   usedTokens += [...(plan.chat ?? []), ...(plan.authorsNoteBottom ?? [])]
     .reduce((sum, item) => sum + estimateTokens(typeof item === 'string' ? item : item.content, model), 0)
+  if (modularBuckets) {
+    usedTokens += [...modularBuckets.beforeHistory, ...modularBuckets.afterHistory]
+      .reduce((sum, item) => sum + estimateTokens(item.content, model), 0)
+    usedTokens += modularBuckets.inChat.reduce((sum, item) => sum + estimateTokens(item.content, model), 0)
+  }
   const historyImageTokens = messages.reduce(
     (s, m) => s + (m.characterId === '__user__' ? estimateImageTokens(m.images?.length ?? 0) : 0),
     0,
@@ -383,6 +409,9 @@ export function buildGroupContextMessagesFromData(
   if (personaBlock && input.personaInjection?.position === 'separate') {
     context.push({ role: 'system', content: personaBlock, keepSeparate: true })
   }
+  if (modularBuckets) {
+    context.push(...modularBuckets.beforeHistory)
+  }
 
   const historyContext: GroupContextMessageOut[] = []
   if (compressedSummaryInjected) {
@@ -415,16 +444,22 @@ export function buildGroupContextMessagesFromData(
   ;(plan.authorsNoteBottom ?? []).forEach((content, index) => {
     depthInserts.push({ content, depth: 0, order: -2_000 + index })
   })
+  if (modularBuckets && modularBuckets.inChat.length > 0) {
+    depthInserts.push(...modularBuckets.inChat)
+  }
   const depthInjected = applyDepthInserts(
     historyContext,
     depthInserts,
     (content) => ({ role: 'system' as const, content, keepSeparate: true }),
-    (content, role) => ({ role: (role ?? 'system') as 'system', content, keepSeparate: true }),
+    (content, role) => ({ role: (role ?? 'system') as 'system' | 'user' | 'assistant', content, keepSeparate: true }),
   )
 
-  // ---- 17. 后历史指令 ----
+  // ---- 17. 后历史指令与条目化预设后置项 ----
   if (postHistoryText.trim()) {
     depthInjected.push({ role: 'system', content: postHistoryText.trim() })
+  }
+  if (modularBuckets && modularBuckets.afterHistory.length > 0) {
+    depthInjected.push(...modularBuckets.afterHistory)
   }
 
   // ---- 18. instruct 模板 assistant 前缀 ----
@@ -440,11 +475,18 @@ export function buildGroupContextMessagesFromData(
 
   // ---- 19. 合并连续消息 + 按 provider 转换 ----
   const provider = input.profile?.provider || 'openai'
-  let processedContext = mergeConsecutiveMessages([...context, ...depthInjected])
-  processedContext = convertMessages(provider, processedContext, {
-    charName: charNameForVars || '角色',
-    userName,
-  })
+  const rawCombined = [...context, ...depthInjected]
+  const processedContext = modularPreset
+    ? convertMessages(
+        provider,
+        rawCombined,
+        { charName: charNameForVars || '角色', userName },
+        { postProcessing: modularPreset.promptPostProcessing ?? 'merge' },
+      )
+    : convertMessages(provider, mergeConsecutiveMessages(rawCombined), {
+        charName: charNameForVars || '角色',
+        userName,
+      })
 
   return {
     messages: processedContext,

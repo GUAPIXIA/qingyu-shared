@@ -1,3 +1,5 @@
+import type { PromptDebugSource } from '../types'
+
 /**
  * 跨宿主共享的上下文消息 DTO（buildContext 的中间产物，最终经 convertMessages 转为 provider 格式）。
  *
@@ -11,4 +13,8 @@ export type ContextMessage = {
   /** 图片 data URL 数组（仅用户消息携带，供 vision 模型识别） */
   images?: string[]
   keepSeparate?: boolean
+  /** 标记为回复预填（Assistant Prefill）：Claude/Gemini 转换时保留在末尾，适配器发送前剥离该元数据 */
+  isPrefill?: boolean
+  /** 上下文预览来源标注（适配器发送前剥离） */
+  debugSource?: PromptDebugSource
 }

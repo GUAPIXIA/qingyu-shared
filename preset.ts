@@ -1,8 +1,32 @@
-import type { Preset, PresetImportResult, ResponseLengthMode } from './types'
+import type { Preset, PresetImportResult, PresetPromptMode, PromptPostProcessingMode, ResponseLengthMode } from './types'
+import {
+  VALID_POST_PROCESSING_MODES,
+  detectStModernPreset,
+  importStModernPreset,
+  normalizeAuxiliaryPrompts,
+  normalizePromptEntries,
+  sanitizeForeignObject,
+} from './stPresetAdapter'
+
+export {
+  BUILTIN_MARKER_LIST,
+  BUILTIN_MARKER_META,
+  createMarkerEntry,
+  detectStModernPreset,
+  exportPresetToSillyTavern,
+  isBuiltinMarkerId,
+  normalizePromptEntries,
+  normalizePromptEntry,
+  upgradeFlatPresetToModular,
+} from './stPresetAdapter'
 
 const VALID_EXAMPLE_MODES = new Set(['always', 'first_turn', 'off'])
 
 const VALID_RESPONSE_LENGTH_HINTS = new Set(['auto', 'brief', 'balanced', 'detailed'])
+
+const VALID_PROMPT_MODES = new Set<PresetPromptMode>(['flat', 'modular'])
+
+const VALID_SOURCE_FORMATS = new Set(['qingyu', 'standard', 'sillytavern'])
 
 /** W10：旧快捷 maxTokens 只用于补篇幅偏好；原正数本身仍作为用户硬上限保留。 */
 function inferLegacyResponseLength(maxTokens: number): ResponseLengthMode {
@@ -17,6 +41,8 @@ const NATIVE_PRESET_FIELDS = new Set([
   'maxContext', 'temperature', 'topP', 'maxTokens', 'responseLengthHint',
   'frequencyPenalty', 'presencePenalty', 'isBuiltin',
   'contextTemplate', 'group', 'exampleDialogMode', 'enableThoughtFormat',
+  'promptMode', 'promptEntries', 'assistantPrefill', 'skipPrefillOnContinue',
+  'promptPostProcessing', 'auxiliaryPrompts', 'sourceFormat', 'foreign',
 ])
 
 const STANDARD_FIELD_MAP: Record<string, keyof Preset> = {
@@ -28,6 +54,7 @@ const STANDARD_FIELD_MAP: Record<string, keyof Preset> = {
   frequency_penalty: 'frequencyPenalty',
   presence_penalty: 'presencePenalty',
   context_template: 'contextTemplate',
+  assistant_prefill: 'assistantPrefill',
 }
 
 function finiteNumber(value: unknown, fallback: number, min: number, max: number): number {
@@ -40,6 +67,9 @@ function finiteNumber(value: unknown, fallback: number, min: number, max: number
  * Normalize untrusted imported/IPC preset data before it is persisted.
  * Keeps old preset files compatible while preventing invalid values from
  * reaching provider adapters.
+ *
+ * 约定（content-io golden 契约）：扁平旧预设不包含条目编排字段时一律不补发新键，
+ * 确保既有 payload 与 contentHash 字节级不变。
  */
 export function normalizePreset(input: unknown): Preset {
   if (!input || typeof input !== 'object') throw new Error('预设格式无效')
@@ -87,13 +117,52 @@ export function normalizePreset(input: unknown): Preset {
       ? inferLegacyResponseLength(preset.maxTokens)
       : 'auto'
 
+  // 条目化编排扩展字段（仅存在有效值时下发，保持旧扁平预设 payload 不变）
+  const normalizedEntries = normalizePromptEntries(raw.promptEntries)
+  if (raw.promptMode === 'modular' || (raw.promptMode === undefined && normalizedEntries.length > 0)) {
+    preset.promptMode = 'modular'
+    if (normalizedEntries.length > 0) {
+      preset.promptEntries = normalizedEntries
+    }
+  } else if (typeof raw.promptMode === 'string' && VALID_PROMPT_MODES.has(raw.promptMode as PresetPromptMode)) {
+    // 显式 flat 无需额外发键，仅当已有条目需要保留时才留 entries
+    if (normalizedEntries.length > 0) {
+      preset.promptMode = 'flat'
+      preset.promptEntries = normalizedEntries
+    }
+  }
+
+  if (typeof raw.assistantPrefill === 'string' && raw.assistantPrefill.length > 0) {
+    preset.assistantPrefill = raw.assistantPrefill
+  }
+  if (typeof raw.skipPrefillOnContinue === 'boolean') {
+    preset.skipPrefillOnContinue = raw.skipPrefillOnContinue
+  }
+  if (
+    typeof raw.promptPostProcessing === 'string'
+    && VALID_POST_PROCESSING_MODES.has(raw.promptPostProcessing as PromptPostProcessingMode)
+  ) {
+    preset.promptPostProcessing = raw.promptPostProcessing as PromptPostProcessingMode
+  }
+  const aux = normalizeAuxiliaryPrompts(raw.auxiliaryPrompts)
+  if (aux) {
+    preset.auxiliaryPrompts = aux
+  }
+  if (typeof raw.sourceFormat === 'string' && VALID_SOURCE_FORMATS.has(raw.sourceFormat)) {
+    preset.sourceFormat = raw.sourceFormat as Preset['sourceFormat']
+  }
+  const foreign = sanitizeForeignObject(raw.foreign)
+  if (foreign) {
+    preset.foreign = foreign
+  }
+
   return preset
 }
 
 /**
  * Convert imported preset JSON into QingYu's native shape before normalization.
- * Native camelCase fields take precedence in mixed files; recognized snake_case
- * fields are mapped, while every unrecognized field is reported to the caller.
+ * - Detects SillyTavern modern Chat Completion Presets (`prompts[]` + `prompt_order[]`) first;
+ * - Otherwise preserves existing QingYu native & legacy snake_case mapping with zero regression.
  */
 export function normalizeImportedPreset(
   input: unknown,
@@ -104,6 +173,15 @@ export function normalizeImportedPreset(
   }
 
   const raw = input as Record<string, unknown>
+
+  // 1. 轻语原生条目化预设（含 promptEntries）优先直走原生路径
+  const isNativeModular = raw.promptMode === 'modular' || Array.isArray(raw.promptEntries)
+
+  // 2. SillyTavern 现代 Chat Completion Preset（prompts[] + prompt_order[]）
+  if (!isNativeModular && detectStModernPreset(raw)) {
+    return importStModernPreset(raw, options, normalizePreset)
+  }
+
   const converted: Record<string, unknown> = { ...raw }
   let mappedStandardField = false
 
@@ -123,8 +201,25 @@ export function normalizeImportedPreset(
     .filter((field) => !recognizedFields.has(field))
     .sort((a, b) => a.localeCompare(b))
 
+  const preset = normalizePreset(converted)
+  if (preset.promptMode === 'modular') {
+    const entries = preset.promptEntries ?? []
+    return {
+      preset,
+      sourceFormat: 'qingyu',
+      unsupportedFields,
+      summary: {
+        totalEntries: entries.length,
+        enabledEntries: entries.filter((e) => e.enabled).length,
+        inChatEntries: entries.filter((e) => e.injectionPosition === 'in_chat').length,
+        hasAssistantPrefill: Boolean(preset.assistantPrefill),
+        notices: [],
+      },
+    }
+  }
+
   return {
-    preset: normalizePreset(converted),
+    preset,
     sourceFormat: mappedStandardField ? 'standard' : 'qingyu',
     unsupportedFields,
   }

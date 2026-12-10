@@ -5,6 +5,7 @@
  * - applyDepthInserts: 按深度注入 at_depth 世界书 / 作者注释到历史消息段
  */
 
+import type { PromptDebugSource } from '../types'
 import { estimateTokens } from './tokenCounter'
 import { IMAGE_TOKEN_ESTIMATE } from './chatConstants'
 
@@ -67,10 +68,12 @@ export interface DepthInsertItem {
   order: number
   /** 注入消息角色（ST at_depth 的 role）；undefined 用默认 system 侧 */
   role?: 'system' | 'user' | 'assistant'
+  /** 调试来源标注（透传给 ContextViewer，适配器发送前剥离） */
+  debugSource?: PromptDebugSource
 }
 
 /**
- * 按深度把内容（at_depth 世界书 + 作者注释 middle/bottom）注入历史消息段。
+ * 按深度把内容（at_depth 世界书 + 作者注释 middle/bottom + 预设 in_chat 条目）注入历史消息段。
  * ST 语义：depth 0 = 对话末尾（最新消息之后），1 = 倒数第二条消息之后，n = 从末尾数 n 条之后。
  * item 带 role 时按 role 构造注入消息（如 ST 的 user/assistant 注入），否则用 newItem 默认。
  */
@@ -78,7 +81,11 @@ export function applyDepthInserts<T>(
   history: T[],
   inserts: DepthInsertItem[],
   newItem: (content: string) => T,
-  itemFactory?: (content: string, role?: 'system' | 'user' | 'assistant') => T,
+  itemFactory?: (
+    content: string,
+    role?: 'system' | 'user' | 'assistant',
+    debugSource?: PromptDebugSource,
+  ) => T,
 ): T[] {
   if (inserts.length === 0) return history
   const factory = itemFactory ?? ((content: string) => newItem(content))
@@ -96,7 +103,7 @@ export function applyDepthInserts<T>(
   const indices = [...insertMap.keys()].sort((a, b) => b - a)
   for (const idx of indices) {
     const items = insertMap.get(idx)!
-    result.splice(idx, 0, ...items.map((item) => factory(item.content, item.role)))
+    result.splice(idx, 0, ...items.map((item) => factory(item.content, item.role, item.debugSource)))
   }
   return result
 }

@@ -415,3 +415,20 @@ export function trimContinuationOverlap(prev: string, next: string, minOverlap: 
   return next
 }
 
+/**
+ * 合并回复预填（Assistant Prefill）与模型实际输出（K4 契约）：
+ * - 模型未输出任何内容时返回空串（避免把预填误当作模型回复保存）；
+ * - 若代理/模型已原样回显了预填开头，直接去重；
+ * - 否则做接缝重叠去重后再拼接，防止开头半句复述。
+ */
+export function mergePrefillWithOutput(prefill: string | undefined, output: string): string {
+  if (!prefill || !prefill.trim()) return output
+  if (!output) return ''
+  const trimmedLeading = output.replace(/^\s+/, '')
+  if (trimmedLeading.startsWith(prefill)) {
+    return trimmedLeading
+  }
+  const deduped = trimContinuationSeam(prefill, output)
+  return `${prefill}${deduped}`
+}
+

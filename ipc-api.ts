@@ -46,7 +46,13 @@ import type { FactSearchHit } from './domain/semanticFacts'
 export interface AIDonePayload {
   requestId: string
   finishReason: import('./types').AIFinishReason
-  usage?: { promptTokens: number; completionTokens: number; reasoningTokens?: number }
+  usage?: {
+    promptTokens: number
+    completionTokens: number
+    reasoningTokens?: number
+    cacheReadTokens?: number
+    cacheWriteTokens?: number
+  }
   /**
    * 阶段8（§4.4/§4.7）：应用层终止原因。主进程在提前中止时下发
    * `reasoning_gate_exceeded`，渲染层据此执行降档恢复，不解析错误文本。
@@ -54,6 +60,8 @@ export interface AIDonePayload {
   terminationCause?: import('./types').GenerationTerminationCause
   /** 是否由推理提前中止终止（正文为空） */
   earlyAbort?: boolean
+  /** 适配器因扩展思考冲突或端点 400 拒绝而主动剥离了末尾 Assistant Prefill */
+  prefillDropped?: boolean
 }
 
 /**
@@ -153,7 +161,7 @@ export interface AIAPI {
   onComplete(callback: (payload: AIDonePayload) => void): () => void
   onError(callback: (data: AIErrorPayload) => void): () => void
   /** Token 用量回调（每次 AI 调用完成时触发） */
-  onUsage(callback: (data: { requestId: string; promptTokens: number; completionTokens: number; totalTokens: number }) => void): () => void
+  onUsage(callback: (data: { requestId: string; promptTokens: number; completionTokens: number; totalTokens: number; reasoningTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }) => void): () => void
   countTokens(text: string, model: string): Promise<number>
   countMessagesTokens(messages: { content: string; role: string }[], model: string): Promise<number[]>
   /** 世界书超限条目 AI 压缩（非流式，返回完整摘要文本；失败抛错由调用方降级） */
@@ -252,34 +260,55 @@ export interface CharacterSaveOptions {
   touchUpdatedAt?: boolean
 }
 
+export interface CharacterImportCardExtras {
+  regexCount: number
+  quickReplyCount: number
+  skipped?: string[]
+}
+
+export interface CharacterImportBatchItem {
+  name: string
+  characterId?: string
+  success: boolean
+  error?: string
+  needAvatar?: boolean
+  cardExtras?: CharacterImportCardExtras
+  outcome?: CharacterImportOutcome
+  note?: string
+}
+
+export interface CharacterImportBatchResult {
+  success: boolean
+  results?: CharacterImportBatchItem[]
+  total?: number
+  successCount?: number
+  failCount?: number
+  error?: string
+  /** 选文件对话框取消（success:false）或 UEX-P2-04 导入中取消（success:true，已完成明细保留在 results，不回滚） */
+  canceled?: boolean
+  /** UEX-P2-04：导入中取消时未处理的文件数（= total - successCount - failCount - skippedIdentical） */
+  skippedCount?: number
+  /** UEX-P1-17：内容相同自动跳过的数量（明细注明「已存在相同角色：{name}」） */
+  skippedIdentical?: number
+  /** UEX-P1-17：同名冲突另存副本的数量（含「（副本 N）」递增命名） */
+  copied?: number
+  /** UEX-P1-17：显式覆盖同名原卡的数量（保留原 id 与会话关联） */
+  overwritten?: number
+  /** 单张导入成功且无内嵌世界书时返回的候选世界书推荐 */
+  lorebookSuggestions?: LorebookSuggestion[]
+}
+
 export interface CharacterAPI {
   list(): Promise<Character[]>
   get(id: string): Promise<Character | null>
   save(character: Character, options?: CharacterSaveOptions): Promise<void>
   delete(id: string): Promise<void>
   /** UEX-P1-17：conflict 为同名冲突策略（默认另存副本）；相同卡跳过时无 character，仅回传 outcome/note 明细 */
-  importPng(conflict?: CharacterImportConflictPolicy, sourcePath?: string): Promise<{ success: boolean; character?: Character; error?: string; canceled?: boolean; cardExtras?: { regexCount: number; quickReplyCount: number; skipped?: string[] }; lorebookSuggestions?: LorebookSuggestion[]; outcome?: CharacterImportOutcome; note?: string }>
+  importPng(conflict?: CharacterImportConflictPolicy, sourcePath?: string): Promise<{ success: boolean; character?: Character; error?: string; canceled?: boolean; cardExtras?: CharacterImportCardExtras; lorebookSuggestions?: LorebookSuggestion[]; outcome?: CharacterImportOutcome; note?: string }>
   /** UEX-P1-17：conflict 为同名冲突策略（默认另存副本）；相同卡跳过时无 character，仅回传 outcome/note 明细 */
-  importJson(conflict?: CharacterImportConflictPolicy, sourcePath?: string): Promise<{ success: boolean; character?: Character; error?: string; canceled?: boolean; needAvatar?: boolean; cardExtras?: { regexCount: number; quickReplyCount: number; skipped?: string[] }; lorebookSuggestions?: LorebookSuggestion[]; outcome?: CharacterImportOutcome; note?: string }>
-  /** UEX-P1-17：conflict 为同名冲突策略（默认另存副本）；批内重复按同策略去重（批内相同 → 跳过） */
-  importBatch(conflict?: CharacterImportConflictPolicy, sourcePaths?: string[]): Promise<{
-    success: boolean
-    results?: { name: string; success: boolean; error?: string; needAvatar?: boolean; outcome?: CharacterImportOutcome; note?: string }[]
-    total?: number
-    successCount?: number
-    failCount?: number
-    error?: string
-    /** 选文件对话框取消（success:false）或 UEX-P2-04 导入中取消（success:true，已完成明细保留在 results，不回滚） */
-    canceled?: boolean
-    /** UEX-P2-04：导入中取消时未处理的文件数（= total - successCount - failCount - skippedIdentical） */
-    skippedCount?: number
-    /** UEX-P1-17：内容相同自动跳过的数量（明细注明「已存在相同角色：{name}」） */
-    skippedIdentical?: number
-    /** UEX-P1-17：同名冲突另存副本的数量（含「（副本 N）」递增命名） */
-    copied?: number
-    /** UEX-P1-17：显式覆盖同名原卡的数量（保留原 id 与会话关联） */
-    overwritten?: number
-  }>
+  importJson(conflict?: CharacterImportConflictPolicy, sourcePath?: string): Promise<{ success: boolean; character?: Character; error?: string; canceled?: boolean; needAvatar?: boolean; cardExtras?: CharacterImportCardExtras; lorebookSuggestions?: LorebookSuggestion[]; outcome?: CharacterImportOutcome; note?: string }>
+  /** 统一导入角色卡（PNG / JSON，支持单选与多选；UEX-P1-17：conflict 为同名冲突策略，批内重复按同策略去重） */
+  importBatch(conflict?: CharacterImportConflictPolicy, sourcePaths?: string[]): Promise<CharacterImportBatchResult>
   /** UEX-P2-04：取消进行中的批量导入（幂等：重复调用/无进行中批次均安全，返回 void） */
   importBatchCancel(): Promise<void>
   bindLorebook(characterId: string, lorebookId: string | null): Promise<void>
@@ -299,11 +328,25 @@ export interface MemoryVersionUpdateResult {
   currentVersion: number
 }
 
+export interface ChatForkSessionOptions {
+  title?: string
+  branchNote?: string
+  branchColor?: import('./types').BranchColor
+  memoryPolicy?: 'auto' | 'inherit' | 'clear'
+}
+
+export interface ChatForkSessionResult {
+  session: ChatSession
+  messages: Message[]
+  memoryClearedDueToRewind?: boolean
+}
+
 export interface ChatAPI {
   commitFeatureResult(characterId: string, sessionId: string, input: import('./featureSource').FeatureCommit): Promise<boolean>
   listSessions(characterId: string): Promise<SessionPreview[]>
   createSession(characterId: string, title?: string, personaId?: string | null, lorebookIds?: string[]): Promise<ChatSession>
-  deleteSession(characterId: string, sessionId: string): Promise<void>
+  forkSession(characterId: string, sourceSessionId: string, branchMessageId: string, opts?: ChatForkSessionOptions): Promise<ChatForkSessionResult>
+  deleteSession(characterId: string, sessionId: string, opts?: { cascadeChildren?: boolean }): Promise<void>
   renameSession(characterId: string, sessionId: string, title: string): Promise<void>
   updateSession(characterId: string, sessionId: string, updates: Record<string, unknown>): Promise<ChatSession>
   /** 在 sessions 文件锁内比较并更新记忆版本，过期写入不会落盘。 */
@@ -505,10 +548,20 @@ export interface PresetAPI {
   save(preset: Preset): Promise<Preset>
   delete(id: string): Promise<void>
   importJson(sourcePath?: string): Promise<PresetImportResult | null>
-  exportJson(id: string, targetPath?: string): Promise<{ ok: boolean; canceled?: boolean; error?: string; path?: string }>
+  exportJson(
+    id: string,
+    targetPath?: string,
+    format?: 'qingyu' | 'sillytavern',
+  ): Promise<{ ok: boolean; canceled?: boolean; error?: string; path?: string }>
 }
 
 // ===================== 群聊接口 =====================
+export interface GroupForkSessionResult {
+  session: GroupSession
+  messages: GroupMessage[]
+  memoryClearedDueToRewind?: boolean
+}
+
 export interface GroupChatAPI {
   commitFeatureResult(groupId: string, sessionId: string, input: import('./featureSource').FeatureCommit): Promise<boolean>
   list(): Promise<GroupChat[]>
@@ -516,7 +569,8 @@ export interface GroupChatAPI {
   delete(id: string): Promise<void>
   listSessions(groupId: string): Promise<GroupSession[]>
   createSession(groupId: string): Promise<GroupSession>
-  deleteSession(groupId: string, sessionId: string): Promise<void>
+  forkSession(groupId: string, sourceSessionId: string, branchMessageId: string, opts?: ChatForkSessionOptions): Promise<GroupForkSessionResult>
+  deleteSession(groupId: string, sessionId: string, opts?: { cascadeChildren?: boolean }): Promise<void>
   renameSession(groupId: string, sessionId: string, title: string): Promise<void>
   listMessages(groupId: string, sessionId: string): Promise<GroupMessage[]>
   saveMessage(groupId: string, sessionId: string, msg: GroupMessage): Promise<void>
@@ -736,6 +790,8 @@ export interface PersonaAPI {
 export interface FileAPI {
   selectImage(): Promise<string | null>
   readImageAsBase64(path: string): Promise<string>
+  /** 解析渲染层拖拽得到的原生 File 对象对应的本地磁盘路径（封装 Electron webUtils.getPathForFile） */
+  getPathForFile(file: File): string
 }
 
 // ===================== 字体接口 =====================

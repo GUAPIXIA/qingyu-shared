@@ -1,4 +1,33 @@
-import type { Settings } from './types'
+import type { FrontendCardSettings, Settings } from './types'
+
+export const DEFAULT_FRONTEND_CARD_SETTINGS: Required<FrontendCardSettings> = {
+  nativeStatusCardEnabled: true,
+  htmlCardEnabled: true,
+  allowSandboxedScripts: true,
+  allowRemoteImages: false,
+  maxActiveSandboxes: 3,
+}
+
+export function resolveFrontendCardSettings(
+  raw?: FrontendCardSettings | null,
+): Required<FrontendCardSettings> {
+  const maxActiveRaw = raw?.maxActiveSandboxes
+  const maxActiveSandboxes =
+    typeof maxActiveRaw === 'number' && Number.isFinite(maxActiveRaw)
+      ? Math.max(1, Math.min(10, Math.round(maxActiveRaw)))
+      : DEFAULT_FRONTEND_CARD_SETTINGS.maxActiveSandboxes
+  return {
+    nativeStatusCardEnabled:
+      raw?.nativeStatusCardEnabled ?? DEFAULT_FRONTEND_CARD_SETTINGS.nativeStatusCardEnabled,
+    htmlCardEnabled:
+      raw?.htmlCardEnabled ?? DEFAULT_FRONTEND_CARD_SETTINGS.htmlCardEnabled,
+    allowSandboxedScripts:
+      raw?.allowSandboxedScripts ?? DEFAULT_FRONTEND_CARD_SETTINGS.allowSandboxedScripts,
+    allowRemoteImages:
+      raw?.allowRemoteImages ?? DEFAULT_FRONTEND_CARD_SETTINGS.allowRemoteImages,
+    maxActiveSandboxes,
+  }
+}
 
 export function getDefaultSettings(): Settings {
   return {
@@ -60,6 +89,7 @@ export function getDefaultSettings(): Settings {
     scenarioInjectionMode: 'first_turn',
     coverBlurStrength: 8,
     enableUsageTracking: true,
+    promptCachingEnabled: true,
     useCoverAsBackground: false,
     translationTargetLang: '中文',
     coverProxyUrl: '',
@@ -97,5 +127,7 @@ export function getDefaultSettings(): Settings {
     autoTitle: true,
     // W10：G1 已通过；新安装默认启用，存量明确值由 v3→v4 迁移保留。
     reasoningGateEnabled: true,
+    frontendCards: { ...DEFAULT_FRONTEND_CARD_SETTINGS },
+    trustedWidgetCharacterIds: [],
   }
 }
