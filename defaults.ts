@@ -50,7 +50,7 @@ export function getDefaultSettings(): Settings {
     activePresetId: 'builtin-default',
     activeCharacterId: null,
     activeSessionId: null,
-    theme: 'dark',
+    theme: 'system',
     themeColor: 'amber',
     fontSize: 'comfortable',
     fontSizeCustom: 0,
